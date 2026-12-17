@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Client, Room } from "@colyseus/sdk";
 import { supabase } from "./lib/supabase";
@@ -22,11 +22,78 @@ const WEAPON_SHORT_NAMES: Record<string, string> = {
   rocket: "Rocket",
 };
 
+interface AttackResultView {
+  targetSessionId: string;
+  outcome: "pending" | "hit" | "miss";
+  damage: number | null;
+}
+
+interface PendingAttackState {
+  targetSessionId: string;
+  prevHp: number;
+  prevArmorTotal: number;
+  prevTireHp: number;
+  sawDamage: boolean;
+  damageAmount: number | null;
+  logVerdict: "hit" | "miss" | null;
+  logDamage: number | null;
+  hasStateUpdate: boolean;
+  startedAt: number;
+}
+
+function getTotalArmor(p: ArenaPlayerView): number {
+  return (
+    p.frontArmor +
+    p.backArmor +
+    p.rightArmor +
+    p.leftArmor +
+    p.topArmor +
+    p.underArmor
+  );
+}
+
+function parseAttackLog(message: string): {
+  verdict: "hit" | "miss" | null;
+  damage: number | null;
+} {
+  if (/timed out|dropped|left the match|match is over/i.test(message)) {
+    return { verdict: null, damage: null };
+  }
+
+  const lower = message.toLowerCase();
+  const dmgMatch =
+    message.match(/\b(\d+)\s*(?:dmg|damage|hp)\b/i) ||
+    message.match(/\b(?:dmg|damage)[:\s]+(\d+)\b/i);
+  const damage = dmgMatch ? Number(dmgMatch[1]) : null;
+
+  if (
+    /\b(miss|missed|misses|no hit|evaded|didn't hit|did not hit|failed to hit)\b/.test(
+      lower
+    )
+  ) {
+    return { verdict: "miss", damage: null };
+  }
+
+  if (
+    /\b(hit|hits|struck|damaged|dealt|deals|destroyed|eliminated|blew|critical)\b/.test(
+      lower
+    ) ||
+    (damage !== null && damage > 0)
+  ) {
+    return { verdict: "hit", damage };
+  }
+
+  return { verdict: null, damage };
+}
+
 function formatSigned(n: number): string {
   return n >= 0 ? `+${n}` : `${n}`;
 }
 
-function getConditionColor(current: number, max: number): { bg: string; border: string; text: string } {
+function getConditionColor(
+  current: number,
+  max: number
+): { bg: string; border: string; text: string } {
   if (max <= 0) return { bg: "#173b26", border: "#2ea043", text: "#7ee787" };
   const pct = (current / max) * 100;
   if (pct >= 76) return { bg: "#173b26", border: "#2ea043", text: "#7ee787" };
@@ -130,6 +197,7 @@ export function App() {
   const [scenario, setScenario] = useState<"ffa" | "capture">("ffa");
   const [room, setRoom] = useState<Room<any> | null>(null);
   const [phase, setPhase] = useState<string>("idle");
+  const [disconnected, setDisconnected] = useState<boolean>(false);
   const [activeScenario, setActiveScenario] = useState<string>("ffa");
   const [turnNumber, setTurnNumber] = useState<number>(1);
   const [turnDeadlineMs, setTurnDeadlineMs] = useState<number>(0);
@@ -140,17 +208,74 @@ export function App() {
   const [players, setPlayers] = useState<ArenaPlayerView[]>([]);
   const [obstacles, setObstacles] = useState<ArenaObstacleView[]>([]);
   const [hazards, setHazards] = useState<ArenaHazardView[]>([]);
+  const [attackResult, setAttackResult] = useState<AttackResultView | null>(null);
+
+  const intentionalLeaveRef = useRef<boolean>(false);
+  const phaseRef = useRef<string>("idle");
+  const prevIsMyTurnRef = useRef<boolean>(false);
+  const pendingAttackRef = useRef<PendingAttackState | null>(null);
+  const attackTimerRef = useRef<number | null>(null);
+
+  function clearPendingAttackTimer() {
+    if (attackTimerRef.current !== null) {
+      window.clearTimeout(attackTimerRef.current);
+      attackTimerRef.current = null;
+    }
+  }
+
+  function resetMatchState() {
+    clearPendingAttackTimer();
+    pendingAttackRef.current = null;
+    prevIsMyTurnRef.current = false;
+    phaseRef.current = "idle";
+    setRoom(null);
+    setPhase("idle");
+    setDisconnected(false);
+    setActiveScenario("ffa");
+    setTurnNumber(1);
+    setTurnDeadlineMs(0);
+    setTurnSecondsLeft(0);
+    setActiveSessionId("");
+    setWinnerSessionId("");
+    setWinnerUsername("");
+    setPlayers([]);
+    setObstacles([]);
+    setHazards([]);
+    setBattleLog([]);
+    setLogExpanded(false);
+    setAttackResult(null);
+  }
+
+  async function leaveRoomSafely() {
+    clearPendingAttackTimer();
+    pendingAttackRef.current = null;
+    intentionalLeaveRef.current = true;
+    const activeRoom = room;
+    if (activeRoom) {
+      try {
+        activeRoom.removeAllListeners();
+        await activeRoom.leave();
+      } catch {
+        // ignore errors when leaving an already-closed room
+      }
+    }
+    resetMatchState();
+    intentionalLeaveRef.current = false;
+  }
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
     });
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      sub.subscription.unsubscribe();
+      clearPendingAttackTimer();
+    };
   }, []);
 
   useEffect(() => {
-    if (phase !== "playing" || !turnDeadlineMs) {
+    if (phase !== "playing" || !turnDeadlineMs || disconnected) {
       setTurnSecondsLeft(0);
       return;
     }
@@ -161,7 +286,7 @@ export function App() {
     updateCountdown();
     const interval = setInterval(updateCountdown, 500);
     return () => clearInterval(interval);
-  }, [phase, turnDeadlineMs]);
+  }, [phase, turnDeadlineMs, disconnected]);
 
   async function handleSignIn(mode: "signin" | "signup") {
     setStatusMsg("");
@@ -174,6 +299,17 @@ export function App() {
     } else if (mode === "signup") {
       setStatusMsg("Account created! If email confirmation is off, you can sign in now.");
     }
+  }
+
+  async function handleNewGame() {
+    setStatusMsg("");
+    await leaveRoomSafely();
+  }
+
+  async function handleLeaveGame() {
+    setStatusMsg("");
+    await leaveRoomSafely();
+    await supabase.auth.signOut();
   }
 
   async function handleDeleteAccount() {
@@ -196,10 +332,7 @@ export function App() {
         setStatusMsg(body?.error || "Failed to delete account.");
         return;
       }
-      if (room) {
-        await room.leave();
-        setRoom(null);
-      }
+      await leaveRoomSafely();
       await supabase.auth.signOut();
       setStatusMsg("Your account has been permanently deleted.");
     } catch (err: any) {
@@ -208,8 +341,42 @@ export function App() {
     }
   }
 
+  function handleAttack(enemy: ArenaPlayerView) {
+    if (!room || disconnected || phase !== "playing" || room.sessionId !== activeSessionId) {
+      return;
+    }
+    const shooter = players.find((p) => p.isSelf);
+    if (!shooter || shooter.eliminated || shooter.hasAttacked) return;
+
+    clearPendingAttackTimer();
+    pendingAttackRef.current = {
+      targetSessionId: enemy.sessionId,
+      prevHp: enemy.hp,
+      prevArmorTotal: getTotalArmor(enemy),
+      prevTireHp: enemy.tireHp,
+      sawDamage: false,
+      damageAmount: null,
+      logVerdict: null,
+      logDamage: null,
+      hasStateUpdate: false,
+      startedAt: Date.now(),
+    };
+    setAttackResult({
+      targetSessionId: enemy.sessionId,
+      outcome: "pending",
+      damage: null,
+    });
+    room.send("attack", { targetSessionId: enemy.sessionId });
+  }
+
   async function joinBattle() {
     if (!session?.user || !session?.access_token) return;
+    intentionalLeaveRef.current = false;
+    clearPendingAttackTimer();
+    pendingAttackRef.current = null;
+    prevIsMyTurnRef.current = false;
+    setDisconnected(false);
+    setAttackResult(null);
     setStatusMsg("Ensuring starter vehicle...");
     setBattleLog([]);
     setLogExpanded(false);
@@ -236,6 +403,7 @@ export function App() {
       const syncAll = () => {
         const st: any = joinedRoom.state;
         if (!st) return;
+        phaseRef.current = st.phase;
         setPhase(st.phase);
         setActiveScenario(st.scenario || "ffa");
         setTurnNumber(st.turnNumber);
@@ -306,17 +474,140 @@ export function App() {
 
         setWinnerUsername(foundWinnerName);
         setPlayers(pList);
+
+        // Clear the previous turn's Hit/Miss badge when a fresh turn begins for this player
+        const nowMyTurn = st.phase === "playing" && joinedRoom.sessionId === st.activeSessionId;
+        if (nowMyTurn && !prevIsMyTurnRef.current) {
+          clearPendingAttackTimer();
+          pendingAttackRef.current = null;
+          setAttackResult(null);
+        }
+        prevIsMyTurnRef.current = nowMyTurn;
+
+        // Reconcile pending attack against actual HP/armor/tire changes
+        const pending = pendingAttackRef.current;
+        if (pending) {
+          const selfInList = pList.find((p) => p.isSelf);
+          const targetInList = pList.find((p) => p.sessionId === pending.targetSessionId);
+
+          if (targetInList) {
+            const hpLoss = Math.max(0, pending.prevHp - targetInList.hp);
+            const armorLoss = Math.max(0, pending.prevArmorTotal - getTotalArmor(targetInList));
+            const tireLoss = Math.max(0, pending.prevTireHp - targetInList.tireHp);
+
+            if (hpLoss > 0 || armorLoss > 0 || tireLoss > 0 || targetInList.eliminated) {
+              pending.sawDamage = true;
+              const stateDmg = hpLoss > 0 ? hpLoss : armorLoss > 0 ? armorLoss : tireLoss;
+              if (stateDmg > 0) {
+                pending.damageAmount = stateDmg;
+              }
+            }
+          }
+
+          if (selfInList?.hasAttacked) {
+            pending.hasStateUpdate = true;
+          }
+
+          if (pending.logVerdict === "hit" || pending.sawDamage) {
+            setAttackResult({
+              targetSessionId: pending.targetSessionId,
+              outcome: "hit",
+              damage: pending.logDamage ?? pending.damageAmount,
+            });
+            if (pending.logVerdict !== null && pending.hasStateUpdate) {
+              clearPendingAttackTimer();
+              pendingAttackRef.current = null;
+            }
+          } else if (pending.logVerdict === "miss") {
+            setAttackResult({
+              targetSessionId: pending.targetSessionId,
+              outcome: "miss",
+              damage: null,
+            });
+            clearPendingAttackTimer();
+            pendingAttackRef.current = null;
+          } else if (pending.hasStateUpdate && attackTimerRef.current === null) {
+            const targetId = pending.targetSessionId;
+            attackTimerRef.current = window.setTimeout(() => {
+              const current = pendingAttackRef.current;
+              if (!current || current.targetSessionId !== targetId) return;
+              if (current.sawDamage || current.logVerdict === "hit") {
+                setAttackResult({
+                  targetSessionId: current.targetSessionId,
+                  outcome: "hit",
+                  damage: current.logDamage ?? current.damageAmount,
+                });
+              } else {
+                setAttackResult({
+                  targetSessionId: current.targetSessionId,
+                  outcome: "miss",
+                  damage: null,
+                });
+              }
+              pendingAttackRef.current = null;
+              attackTimerRef.current = null;
+            }, 450);
+          }
+        }
       };
 
       joinedRoom.onStateChange(syncAll);
 
       joinedRoom.onMessage("error_msg", (err: { message: string }) => {
+        if (pendingAttackRef.current) {
+          clearPendingAttackTimer();
+          pendingAttackRef.current = null;
+          setAttackResult((prev) => (prev?.outcome === "pending" ? null : prev));
+        }
         setStatusMsg(err.message);
       });
 
       joinedRoom.onMessage("battle_log", (entry: { message: string }) => {
         setStatusMsg("");
         setBattleLog((prev) => [entry.message, ...prev].slice(0, 30));
+
+        const pending = pendingAttackRef.current;
+        if (pending && Date.now() - pending.startedAt < 10000) {
+          const parsed = parseAttackLog(entry.message);
+          if (parsed.damage !== null) {
+            pending.logDamage = parsed.damage;
+          }
+          if (parsed.verdict !== null) {
+            pending.logVerdict = parsed.verdict;
+          }
+
+          if (pending.logVerdict === "hit" || pending.sawDamage) {
+            setAttackResult({
+              targetSessionId: pending.targetSessionId,
+              outcome: "hit",
+              damage: pending.logDamage ?? pending.damageAmount,
+            });
+            if (pending.hasStateUpdate) {
+              clearPendingAttackTimer();
+              pendingAttackRef.current = null;
+            }
+          } else if (pending.logVerdict === "miss") {
+            setAttackResult({
+              targetSessionId: pending.targetSessionId,
+              outcome: "miss",
+              damage: null,
+            });
+            clearPendingAttackTimer();
+            pendingAttackRef.current = null;
+          }
+        }
+      });
+
+      joinedRoom.onLeave(() => {
+        if (intentionalLeaveRef.current) return;
+        clearPendingAttackTimer();
+        pendingAttackRef.current = null;
+        setDisconnected(true);
+        if (phaseRef.current !== "finished") {
+          setStatusMsg(
+            "Disconnected from match server. Click New Game to return to the garage or Leave to exit."
+          );
+        }
       });
 
       syncAll();
@@ -409,8 +700,10 @@ export function App() {
   const allOpponents = players.filter((p) => !p.isSelf);
   const activeEnemies = allOpponents.filter((p) => !p.eliminated);
   const primaryEnemy = activeEnemies[0];
-  const isMyTurn = !!room && phase === "playing" && room.sessionId === activeSessionId;
-  const moveAvailable = isMyTurn && !!selfPlayer && !selfPlayer.eliminated && !selfPlayer.hasMoved;
+  const isMyTurn =
+    !!room && !disconnected && phase === "playing" && room.sessionId === activeSessionId;
+  const moveAvailable =
+    isMyTurn && !!selfPlayer && !selfPlayer.eliminated && !selfPlayer.hasMoved;
   const maxWeaponRange = selfPlayer?.maxWeaponRange ?? 3;
   const weaponShortName =
     WEAPON_SHORT_NAMES[selfPlayer?.weaponCode || weaponCode] ||
@@ -432,6 +725,7 @@ export function App() {
   const noActionsLeft = isMyTurn && !moveAvailable && !attackAvailable;
   const atMaxSpeed = Boolean(selfPlayer && selfPlayer.speed >= selfPlayer.maxSpeed);
   const dropAmmo = selfPlayer?.dropAmmo ?? 0;
+  const showPostGameButtons = phase === "finished" || disconnected;
 
   const previewMods: Array<{ label: string; value: number }> = [];
   if (selfPlayer && primaryEnemy) {
@@ -459,6 +753,38 @@ export function App() {
     ? getConditionColor(selfPlayer.tireHp, selfPlayer.maxTireHp)
     : getConditionColor(20, 20);
 
+  const renderHitMissBadge = (targetSessionId: string) => {
+    if (!attackResult || attackResult.targetSessionId !== targetSessionId) return null;
+    const isHit = attackResult.outcome === "hit";
+    const isMiss = attackResult.outcome === "miss";
+    const label = isHit
+      ? attackResult.damage && attackResult.damage > 0
+        ? `✓ HIT -${attackResult.damage}`
+        : "✓ HIT"
+      : isMiss
+        ? "✗ MISS"
+        : "...";
+
+    return (
+      <span
+        style={{
+          padding: "2px 6px",
+          borderRadius: 5,
+          fontSize: 10,
+          fontWeight: 800,
+          letterSpacing: 0.25,
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+          backgroundColor: isHit ? "#173b26" : isMiss ? "#3b2e13" : "#21262d",
+          border: `1px solid ${isHit ? "#3fb950" : isMiss ? "#f0a52a" : "#30363d"}`,
+          color: isHit ? "#7ee787" : isMiss ? "#f2cc60" : "#c9d1d9",
+        }}
+      >
+        {label}
+      </span>
+    );
+  };
+
   return (
     <div className="app-shell">
       {/* COMPACT SINGLE-ROW HEADER */}
@@ -478,7 +804,7 @@ export function App() {
         </div>
         <div style={{ display: "flex", gap: 5 }}>
           <button
-            onClick={() => supabase.auth.signOut()}
+            onClick={handleLeaveGame}
             style={{
               padding: "4px 8px",
               borderRadius: 6,
@@ -511,13 +837,13 @@ export function App() {
       </header>
 
       {!room ? (
-        /* CENTERED LOBBY CARD */
+        /* CENTERED GARAGE / MATCH SETUP CARD */
         <div
           className="lobby-card"
           style={{ ...cardStyle, padding: 18, display: "flex", flexDirection: "column", gap: 14 }}
         >
           <div>
-            <h2 style={{ margin: 0, fontSize: 17 }}>Match Setup</h2>
+            <h2 style={{ margin: 0, fontSize: 17 }}>Garage — Match Setup</h2>
             <p style={{ margin: "4px 0 0", fontSize: 12, color: "#8b949e" }}>
               Choose your vehicle, weapon, and scenario for a 2–4 player match.
             </p>
@@ -597,7 +923,7 @@ export function App() {
               {activeScenario === "capture" ? "Zone" : "FFA"}
             </span>
             <span style={pillStyle}>T{turnNumber}</span>
-            {phase === "playing" && turnDeadlineMs > 0 && (
+            {phase === "playing" && !disconnected && turnDeadlineMs > 0 && (
               <span
                 style={{
                   ...pillStyle,
@@ -620,9 +946,11 @@ export function App() {
                 ? "Waiting"
                 : phase === "finished"
                   ? "Finished"
-                  : isMyTurn
-                    ? "YOUR TURN!"
-                    : "Opponent"}
+                  : disconnected
+                    ? "Offline"
+                    : isMyTurn
+                      ? "YOUR TURN!"
+                      : "Opponent"}
             </span>
             <span style={{ ...pillStyle, marginLeft: "auto" }}>
               {weaponShortName} • Rng {maxWeaponRange}
@@ -737,7 +1065,9 @@ export function App() {
                 hazards={hazards}
                 players={players}
                 canMove={moveAvailable}
-                onTileClick={(x, y) => room.send("move", { x, y })}
+                onTileClick={(x, y) => {
+                  if (!disconnected) room.send("move", { x, y });
+                }}
               />
             </div>
 
@@ -766,16 +1096,27 @@ export function App() {
                         <div
                           key={enemy.sessionId}
                           style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 6,
                             paddingTop: 3,
                             borderTop: "1px solid #21262d",
                             color: "#6e7681",
                             fontSize: 12,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            minWidth: 0,
                           }}
                         >
-                          {enemy.username} (Eliminated)
+                          <span
+                            style={{
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {enemy.username} (Eliminated)
+                          </span>
+                          {renderHitMissBadge(enemy.sessionId)}
                         </div>
                       );
                     }
@@ -826,12 +1167,13 @@ export function App() {
                           </span>
                         </div>
 
-                        <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          {renderHitMissBadge(enemy.sessionId)}
                           <button
                             disabled={!isMyTurn || Boolean(selfPlayer?.hasAttacked) || !inWeaponRange}
-                            onClick={() => room.send("attack", { targetSessionId: enemy.sessionId })}
+                            onClick={() => handleAttack(enemy)}
                             style={{
-                              padding: "4px 9px",
+                              padding: "4px 8px",
                               minHeight: 28,
                               borderRadius: 6,
                               border: "1px solid #da3633",
@@ -848,7 +1190,7 @@ export function App() {
                             disabled={!isMyTurn || Boolean(selfPlayer?.hasMoved) || !inRamRange}
                             onClick={() => room.send("ram", { targetSessionId: enemy.sessionId })}
                             style={{
-                              padding: "4px 9px",
+                              padding: "4px 8px",
                               minHeight: 28,
                               borderRadius: 6,
                               border: "1px solid #d29922",
@@ -894,9 +1236,29 @@ export function App() {
                     borderRadius: 999,
                     fontSize: 11,
                     fontWeight: 700,
-                    backgroundColor: attackAvailable ? "#49191b" : "#161b22",
-                    border: `1px solid ${attackAvailable ? "#da3633" : "#30363d"}`,
-                    color: attackAvailable ? "#ff7b72" : "#6e7681",
+                    backgroundColor: attackAvailable
+                      ? "#49191b"
+                      : attackResult?.outcome === "hit"
+                        ? "#173b26"
+                        : attackResult?.outcome === "miss"
+                          ? "#3b2e13"
+                          : "#161b22",
+                    border: `1px solid ${
+                      attackAvailable
+                        ? "#da3633"
+                        : attackResult?.outcome === "hit"
+                          ? "#3fb950"
+                          : attackResult?.outcome === "miss"
+                            ? "#f0a52a"
+                            : "#30363d"
+                    }`,
+                    color: attackAvailable
+                      ? "#ff7b72"
+                      : attackResult?.outcome === "hit"
+                        ? "#7ee787"
+                        : attackResult?.outcome === "miss"
+                          ? "#f2cc60"
+                          : "#6e7681",
                     whiteSpace: "nowrap",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
@@ -904,9 +1266,15 @@ export function App() {
                 >
                   {attackAvailable
                     ? `✓ Attack (Rng ${maxWeaponRange})`
-                    : !hasEnemyInRange && isMyTurn && !selfPlayer?.hasAttacked
-                      ? `Out of Range (${maxWeaponRange})`
-                      : "Attack Used"}
+                    : attackResult?.outcome === "hit"
+                      ? attackResult.damage && attackResult.damage > 0
+                        ? `✓ HIT (-${attackResult.damage}) • Attack Used`
+                        : "✓ HIT • Attack Used"
+                      : attackResult?.outcome === "miss"
+                        ? "✗ MISS • Attack Used"
+                        : !hasEnemyInRange && isMyTurn && !selfPlayer?.hasAttacked
+                          ? `Out of Range (${maxWeaponRange})`
+                          : "Attack Used"}
                 </span>
               </div>
 
@@ -983,27 +1351,66 @@ export function App() {
                   </button>
                 </div>
 
-                <button
-                  disabled={!isMyTurn}
-                  onClick={() => room.send("end_turn")}
-                  style={{
-                    width: "100%",
-                    padding: "8px 12px",
-                    minHeight: 36,
-                    borderRadius: 7,
-                    border: noActionsLeft ? "2px solid #ffffff" : "none",
-                    backgroundColor: "#f0a52a",
-                    color: "#11161d",
-                    fontWeight: 800,
-                    fontSize: 14,
-                    cursor: "pointer",
-                  }}
-                >
-                  End Turn →
-                </button>
+                {showPostGameButtons ? (
+                  <div className="post-game-actions">
+                    <button
+                      onClick={handleNewGame}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        minHeight: 36,
+                        borderRadius: 7,
+                        border: "none",
+                        backgroundColor: "#f0a52a",
+                        color: "#11161d",
+                        fontWeight: 800,
+                        fontSize: 14,
+                        cursor: "pointer",
+                      }}
+                    >
+                      New Game
+                    </button>
+                    <button
+                      onClick={handleLeaveGame}
+                      style={{
+                        width: "100%",
+                        padding: "8px 12px",
+                        minHeight: 36,
+                        borderRadius: 7,
+                        border: "1px solid #da3633",
+                        backgroundColor: "#2d1215",
+                        color: "#ff7b72",
+                        fontWeight: 800,
+                        fontSize: 14,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Leave
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    disabled={!isMyTurn}
+                    onClick={() => room.send("end_turn")}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      minHeight: 36,
+                      borderRadius: 7,
+                      border: noActionsLeft ? "2px solid #ffffff" : "none",
+                      backgroundColor: "#f0a52a",
+                      color: "#11161d",
+                      fontWeight: 800,
+                      fontSize: 14,
+                      cursor: "pointer",
+                    }}
+                  >
+                    End Turn →
+                  </button>
+                )}
               </div>
 
-              {/* 6. COLLAPSIBLE BATTLE LOG CARD */}
+              {/* 6. 2-LINE COLLAPSIBLE BATTLE LOG CARD */}
               <div style={{ ...cardStyle, fontSize: 12 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                   <strong>Battle Log ({battleLog.length})</strong>
@@ -1027,7 +1434,10 @@ export function App() {
                 </div>
 
                 {battleLog.length === 0 ? (
-                  <div style={{ marginTop: 3, color: "#8b949e", fontSize: 11 }}>
+                  <div
+                    className="battle-log-preview"
+                    style={{ marginTop: 4, color: "#8b949e", fontSize: 11 }}
+                  >
                     No combat events yet.
                   </div>
                 ) : logExpanded ? (
@@ -1058,16 +1468,8 @@ export function App() {
                 ) : (
                   <div
                     title={battleLog[0]}
-                    style={{
-                      marginTop: 3,
-                      color: "#c9d1d9",
-                      fontSize: 11,
-                      minWidth: 0,
-                      maxWidth: "100%",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
+                    className="battle-log-preview"
+                    style={{ marginTop: 4, color: "#c9d1d9", fontSize: 11 }}
                   >
                     {battleLog[0]}
                   </div>
