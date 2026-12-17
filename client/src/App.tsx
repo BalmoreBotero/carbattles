@@ -100,6 +100,9 @@ const cardStyle: React.CSSProperties = {
   border: "1px solid #30363d",
   borderRadius: 10,
   padding: "7px 10px",
+  minWidth: 0,
+  maxWidth: "100%",
+  overflow: "hidden",
 };
 
 const pillStyle: React.CSSProperties = {
@@ -587,6 +590,7 @@ export function App() {
               gap: 4,
               alignItems: "center",
               scrollbarWidth: "none",
+              minWidth: 0,
             }}
           >
             <span style={pillStyle}>
@@ -643,7 +647,7 @@ export function App() {
             </div>
           )}
 
-          {/* RESPONSIVE GRID: 1-column on mobile/portrait tablet, 2-column (Board | Sidebar) on >=840px */}
+          {/* RESPONSIVE GRID: 1-column on mobile/portrait tablet, 2-column (Board | Sidebar) at 840px+ */}
           <div className="battle-layout">
             {/* 2. COMPACT SPLIT PLAYER STATS CARD */}
             {selfPlayer && (
@@ -652,12 +656,12 @@ export function App() {
                 style={{
                   ...cardStyle,
                   display: "grid",
-                  gridTemplateColumns: "1.15fr 0.85fr",
+                  gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 0.85fr)",
                   gap: 8,
                   alignItems: "center",
                 }}
               >
-                <div style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12, minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                     <span
                       style={{
@@ -666,6 +670,7 @@ export function App() {
                         borderRadius: 3,
                         backgroundColor: selfPlayer.color || VEHICLE_PALETTE[0],
                         display: "inline-block",
+                        flexShrink: 0,
                       }}
                     />
                     <strong style={{ fontSize: 13 }}>YOU [{selfPlayer.facing}]</strong>
@@ -715,6 +720,7 @@ export function App() {
                     justifyContent: "center",
                     borderLeft: "1px solid #21262d",
                     paddingLeft: 8,
+                    minWidth: 0,
                   }}
                 >
                   <MiniCarSchematic player={selfPlayer} />
@@ -764,6 +770,9 @@ export function App() {
                             borderTop: "1px solid #21262d",
                             color: "#6e7681",
                             fontSize: 12,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
                           }}
                         >
                           {enemy.username} (Eliminated)
@@ -781,6 +790,7 @@ export function App() {
                           gap: 6,
                           paddingTop: 4,
                           borderTop: "1px solid #21262d",
+                          minWidth: 0,
                         }}
                       >
                         <div
@@ -811,7 +821,7 @@ export function App() {
                           >
                             {enemy.username}
                           </span>
-                          <span style={{ color: "#8b949e", whiteSpace: "nowrap", fontSize: 11 }}>
+                          <span style={{ color: "#8b949e", whiteSpace: "nowrap", fontSize: 11, flexShrink: 0 }}>
                             ({enemy.hp}HP | {enemy.facing})
                           </span>
                         </div>
@@ -859,7 +869,7 @@ export function App() {
               </div>
 
               {/* 4. STREAMLINED SIDE-BY-SIDE TURN STATUS BADGES */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6, minWidth: 0 }}>
                 <span
                   style={{
                     textAlign: "center",
@@ -871,6 +881,8 @@ export function App() {
                     border: `1px solid ${moveAvailable ? "#388bfd" : "#30363d"}`,
                     color: moveAvailable ? "#79c0ff" : "#6e7681",
                     whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
                   }}
                 >
                   {moveAvailable ? `✓ Move (${selfPlayer?.moveRange ?? 3} tiles)` : "Move Used"}
@@ -886,6 +898,8 @@ export function App() {
                     border: `1px solid ${attackAvailable ? "#da3633" : "#30363d"}`,
                     color: attackAvailable ? "#ff7b72" : "#6e7681",
                     whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
                   }}
                 >
                   {attackAvailable
@@ -898,7 +912,7 @@ export function App() {
 
               {/* 5. COMPACT ACTION CONTROLS CARD */}
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 5 }}>
                   <button
                     disabled={!isMyTurn || atMaxSpeed}
                     onClick={() => room.send("set_speed", { mode: "accel" })}
@@ -1004,6 +1018,7 @@ export function App() {
                         backgroundColor: "#21262d",
                         color: "#c9d1d9",
                         cursor: "pointer",
+                        flexShrink: 0,
                       }}
                     >
                       {logExpanded ? "Hide ▲" : "History ▼"}
@@ -1033,6 +1048,7 @@ export function App() {
                           color: idx === 0 ? "#f0f6fc" : "#8b949e",
                           borderBottom: "1px solid #21262d",
                           paddingBottom: 3,
+                          overflowWrap: "anywhere",
                         }}
                       >
                         {entry}
@@ -1041,10 +1057,13 @@ export function App() {
                   </div>
                 ) : (
                   <div
+                    title={battleLog[0]}
                     style={{
                       marginTop: 3,
                       color: "#c9d1d9",
                       fontSize: 11,
+                      minWidth: 0,
+                      maxWidth: "100%",
                       whiteSpace: "nowrap",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -1069,6 +1088,7 @@ export function App() {
             color: "#ff7b72",
             fontSize: 12,
             fontWeight: 600,
+            overflowWrap: "anywhere",
           }}
         >
           {statusMsg}
