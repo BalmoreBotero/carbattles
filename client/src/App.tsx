@@ -363,6 +363,17 @@ export function App() {
     await leaveRoomSafely();
   }
 
+  async function handleLeaveMatch() {
+    if (room && phase === "playing" && !disconnected) {
+      const confirmed = window.confirm(
+        "Leave this match and return to the garage? Your vehicle will be eliminated from this match."
+      );
+      if (!confirmed) return;
+    }
+    setStatusMsg("");
+    await leaveRoomSafely();
+  }
+
   async function handleLeaveGame() {
     setStatusMsg("");
     await leaveRoomSafely();
@@ -689,7 +700,7 @@ export function App() {
         setDisconnected(true);
         if (phaseRef.current !== "finished") {
           setStatusMsg(
-            "Disconnected from match server. Click New Game to return to the garage or Leave to exit."
+            "Disconnected from match server. Click New Game or Leave Match to return to the garage, or Leave to sign out."
           );
         }
       });
@@ -884,23 +895,45 @@ export function App() {
           gap: 6,
           paddingBottom: 4,
           borderBottom: "1px solid #21262d",
+          minWidth: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
-          <h1 style={{ margin: 0, fontSize: 16, lineHeight: 1.1 }}>Car Battles</h1>
-          <span style={{ fontSize: 10, color: "#8b949e" }}>PvP</span>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 5, minWidth: 0 }}>
+          <h1 style={{ margin: 0, fontSize: 15, lineHeight: 1.1, whiteSpace: "nowrap" }}>
+            Car Battles
+          </h1>
+          {!room && <span style={{ fontSize: 10, color: "#8b949e" }}>PvP</span>}
         </div>
-        <div style={{ display: "flex", gap: 5 }}>
+        <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+          {room && (
+            <button
+              onClick={handleLeaveMatch}
+              style={{
+                padding: "4px 6px",
+                borderRadius: 6,
+                border: "1px solid #f0a52a",
+                backgroundColor: "#3b2e13",
+                color: "#f2cc60",
+                fontSize: 10,
+                fontWeight: 700,
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+              }}
+            >
+              Leave Match
+            </button>
+          )}
           <button
             onClick={handleLeaveGame}
             style={{
-              padding: "4px 8px",
+              padding: "4px 6px",
               borderRadius: 6,
               border: "1px solid #30363d",
               backgroundColor: "#161b22",
               color: "#e6edf3",
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: 600,
+              whiteSpace: "nowrap",
               cursor: "pointer",
             }}
           >
@@ -909,13 +942,14 @@ export function App() {
           <button
             onClick={handleDeleteAccount}
             style={{
-              padding: "4px 8px",
+              padding: "4px 6px",
               borderRadius: 6,
               border: "1px solid #da3633",
               backgroundColor: "#2d1215",
               color: "#ff7b72",
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: 600,
+              whiteSpace: "nowrap",
               cursor: "pointer",
             }}
           >

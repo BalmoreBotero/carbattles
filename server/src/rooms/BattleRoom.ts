@@ -11,7 +11,6 @@ import {
   WEAPON_PROFILES,
   DEFAULT_SPAWNS,
   DEFAULT_OBSTACLES,
-  DEFAULT_HAZARDS,
 } from "../config/gameBalance";
 
 const MAX_DRIVER_NAME_LENGTH = 16;
@@ -34,12 +33,30 @@ interface ModifierItem {
   value: number;
 }
 
+interface MapQuadrant {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
 // Allows any characters; trims outer whitespace and rejects empty/spaces-only names
 function normalizeDriverName(raw?: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
   return Array.from(trimmed).slice(0, MAX_DRIVER_NAME_LENGTH).join("");
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const temp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = temp;
+  }
+  return arr;
 }
 
 function rollDie(): number {
@@ -140,13 +157,7 @@ export class BattleRoom extends Room {
       this.state.obstacles.push(item);
     }
 
-    for (const haz of DEFAULT_HAZARDS) {
-      const tile = new HazardTile();
-      tile.x = haz.x;
-      tile.y = haz.y;
-      tile.kind = haz.kind;
-      this.state.hazards.push(tile);
-    }
+    this.generateRandomHazards();
 
     this.onMessage("drop_weapon", (client: Client, payload: { kind: "oil" | "spikes" }) => {
       if (this.state.phase !== "playing") return;
@@ -515,6 +526,13 @@ export class BattleRoom extends Room {
 
   onLeave(client: Client) {
     const leaving = this.state.players.get(client.sessionId);
+    if (this.state.phase === "waiting") {
+      if (leaving) {
+        this.state.players.delete(client.sessionId);
+      }
+      return;
+    }
+
     if (leaving) {
       leaving.eliminated = true;
       this.logPublic(`${leaving.username} left the match.`);
@@ -529,6 +547,66 @@ export class BattleRoom extends Room {
 
   onDispose() {
     this.clearTurnTimer();
+  }
+
+  // Spawn 0-3 each of oil, spikes, and boost; keep multiples in different quadrants and off player spawns
+  private generateRandomHazards() {
+    const gridW = this.state.gridWidth;
+    const gridH = this.state.gridHeight;
+    const midX = Math.floor(gridW / 2);
+    const midY = Math.floor(gridH / 2);
+
+    const quadrants: MapQuadrant[] = [
+      { xMin: 0, xMax: midX - 1, yMin: 0, yMax: midY - 1 },         // Top-Left (NW)
+      { xMin: midX, xMax: gridW - 1, yMin: 0, yMax: midY - 1 },     // Top-Right (NE)
+      { xMin: 0, xMax: midX - 1, yMin: midY, yMax: gridH - 1 },     // Bottom-Left (SW)
+      { xMin: midX, xMax: gridW - 1, yMin: midY, yMax: gridH - 1 }, // Bottom-Right (SE)
+    ];
+
+    const blocked = new Set<string>();
+    for (const obs of DEFAULT_OBSTACLES) {
+      blocked.add(`${obs.x},${obs.y}`);
+    }
+    for (const spawn of DEFAULT_SPAWNS) {
+      blocked.add(`${spawn.x},${spawn.y}`);
+    }
+
+    const hazardKinds: Array<"oil" | "spikes" | "boost"> = ["oil", "spikes", "boost"];
+    const counts: Record<"oil" | "spikes" | "boost", number> = {
+      oil: 0,
+      spikes: 0,
+      boost: 0,
+    };
+
+    for (const kind of hazardKinds) {
+      const targetCount = Math.floor(Math.random() * 4); // 0, 1, 2, or 3
+      const chosenQuadrants = shuffleArray(quadrants).slice(0, targetCount);
+
+      for (const quad of chosenQuadrants) {
+        const candidates: Array<{ x: number; y: number }> = [];
+        for (let y = quad.yMin; y <= quad.yMax; y++) {
+          for (let x = quad.xMin; x <= quad.xMax; x++) {
+            if (!blocked.has(`${x},${y}`)) {
+              candidates.push({ x, y });
+            }
+          }
+        }
+        if (candidates.length === 0) continue;
+        const pick = candidates[Math.floor(Math.random() * candidates.length)];
+        blocked.add(`${pick.x},${pick.y}`);
+
+        const tile = new HazardTile();
+        tile.x = pick.x;
+        tile.y = pick.y;
+        tile.kind = kind;
+        this.state.hazards.push(tile);
+        counts[kind] += 1;
+      }
+    }
+
+    console.log(
+      `Room ${this.roomId} hazards — oil: ${counts.oil}, spikes: ${counts.spikes}, boost: ${counts.boost}`
+    );
   }
 
   private lockRoomSafely() {
