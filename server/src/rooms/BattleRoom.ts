@@ -1,4 +1,4 @@
-import { Room, Client } from "colyseus";
+import { Room, Client, ServerError } from "colyseus";
 import { BattleState, CarPlayer, GridObstacle, HazardTile } from "./BattleState";
 import { supabaseAdmin } from "../lib/supabaseAdmin";
 import {
@@ -70,6 +70,7 @@ export class BattleRoom extends Room {
   state = new BattleState();
   maxClients = 4;
   private turnTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasMatchLocked = false;
 
   // Verify the player's Supabase JWT on the server before allowing them into the room
   async onAuth(_client: Client, options: JoinOptions = {}): Promise<VerifiedAuth> {
@@ -99,6 +100,7 @@ export class BattleRoom extends Room {
     this.state.gridWidth = 10;
     this.state.gridHeight = 10;
     this.state.scenario = options.scenario === "capture" ? "capture" : "ffa";
+    this.state.turnDeadlineMs = 0;
 
     for (const obs of DEFAULT_OBSTACLES) {
       const item = new GridObstacle();
@@ -143,6 +145,7 @@ export class BattleRoom extends Room {
       this.state.hazards.push(tile);
       actor.hasDropped = true;
       actor.dropAmmo = Math.max(0, actor.dropAmmo - 1);
+      this.activateMatchOnFirstAction("hazard drop");
       this.logPublic(
         `${actor.username} dropped ${dropKind.toUpperCase()} at (${spot.x},${spot.y}) (${actor.dropAmmo} ammo left).`
       );
@@ -240,6 +243,7 @@ export class BattleRoom extends Room {
       if (rammer.hp === 0) {
         rammer.eliminated = true;
       }
+      this.activateMatchOnFirstAction("ram");
       this.logPublic(
         `${rammer.username} RAMMED ${target.username}! Dealt ${dmgToTarget} dmg (${targetSide.replace("Armor", "").toUpperCase()}), took ${dmgToRammer} recoil | ${ctrl}`
       );
@@ -285,6 +289,7 @@ export class BattleRoom extends Room {
         controlNote = ` | ${this.runControlCheck(actor, "turn")}`;
       }
       const hazardNote = this.applyHazardOnTile(actor, targetX, targetY);
+      this.activateMatchOnFirstAction("move");
       this.logPublic(`${actor.username} moved to (${targetX},${targetY})${controlNote}${hazardNote}`);
       this.checkMatchWinner();
     });
@@ -336,6 +341,7 @@ export class BattleRoom extends Room {
       const dice = roll2dDetail();
       const totalRoll = dice.sum + totalModifier;
       attacker.hasAttacked = true;
+      this.activateMatchOnFirstAction("attack");
 
       const rollHeader = `Roll: 2 Dice [${dice.d1}][${dice.d2}] is ${dice.sum} | Modifiers: ${modifierSummary} | Total : ${totalRoll} Rolled Needed: ${weapon.toHitTarget}+ | Target`;
       if (totalRoll < weapon.toHitTarget) {
@@ -391,6 +397,13 @@ export class BattleRoom extends Room {
   }
 
   onJoin(client: Client, options: JoinOptions = {}, auth?: VerifiedAuth) {
+    if (this.hasMatchLocked || this.locked) {
+      throw new ServerError(
+        409,
+        "Match is already in progress. Please click Join again for a new room."
+      );
+    }
+
     if (options.scenario === "capture" && this.state.players.size === 0) {
       this.state.scenario = "capture";
     }
@@ -457,8 +470,15 @@ export class BattleRoom extends Room {
     if (this.state.phase === "waiting" && this.state.players.size >= 2) {
       this.state.phase = "playing";
       this.state.activeSessionId = client.sessionId;
-      this.logPublic(`Match started! ${car.username} takes the first turn.`);
-      this.startTurnTimer();
+      this.state.turnDeadlineMs = 0;
+      this.clearTurnTimer();
+      this.logPublic(
+        `Match ready! ${car.username} goes first. Room stays open for up to ${this.maxClients} players and the timer is paused until the first move, attack, ram, or hazard drop.`
+      );
+    } else if (this.state.phase === "playing" && !this.hasMatchLocked) {
+      this.logPublic(
+        `${car.username} joined the match (${this.state.players.size}/${this.maxClients} players). Timer remains paused until the first action.`
+      );
     }
   }
 
@@ -478,6 +498,26 @@ export class BattleRoom extends Room {
 
   onDispose() {
     this.clearTurnTimer();
+  }
+
+  private lockRoomSafely() {
+    if (this.locked) return;
+    void this.lock().catch((err) => {
+      console.error(`Failed to lock room ${this.roomId}:`, err);
+    });
+  }
+
+  private activateMatchOnFirstAction(reason: string) {
+    if (this.hasMatchLocked) return;
+    this.hasMatchLocked = true;
+    this.lockRoomSafely();
+    console.log(`Room ${this.roomId} locked and turn timer started after first ${reason}.`);
+    if (this.state.phase === "playing") {
+      this.logPublic(
+        `First action (${reason})! Match locked and ${TURN_TIMEOUT_SECONDS}s turn timer started.`
+      );
+      this.startTurnTimer();
+    }
   }
 
   private clearTurnTimer() {
@@ -647,7 +687,12 @@ export class BattleRoom extends Room {
     this.syncTireLimits(nextPlayer);
     this.syncMoveRangeWithSpeed(nextPlayer);
     this.state.activeSessionId = nextPlayer.sessionId;
-    this.startTurnTimer();
+    if (this.hasMatchLocked) {
+      this.startTurnTimer();
+    } else {
+      this.clearTurnTimer();
+      this.state.turnDeadlineMs = 0;
+    }
   }
 
   private checkMatchWinner() {
@@ -660,6 +705,8 @@ export class BattleRoom extends Room {
         this.state.winnerUsername = leader.username;
         this.state.turnDeadlineMs = 0;
         this.clearTurnTimer();
+        this.hasMatchLocked = true;
+        this.lockRoomSafely();
         this.logPublic(`Match Over! Winner: ${leader.username}!`);
         return;
       }
@@ -671,6 +718,8 @@ export class BattleRoom extends Room {
       this.state.winnerUsername = alive[0].username;
       this.state.turnDeadlineMs = 0;
       this.clearTurnTimer();
+      this.hasMatchLocked = true;
+      this.lockRoomSafely();
       this.logPublic(`Match Over! Winner: ${alive[0].username}!`);
     }
   }
