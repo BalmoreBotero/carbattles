@@ -1,0 +1,677 @@
+import { Room, Client } from "colyseus";
+import { BattleState, CarPlayer, GridObstacle, HazardTile } from "./BattleState";
+import { supabaseAdmin } from "../lib/supabaseAdmin";
+import {
+  type FacingDir,
+  type ArmorSide,
+  BASE_TOP_SPEED,
+  MAX_DROPPED_HAZARDS_PER_PLAYER,
+  TURN_TIMEOUT_SECONDS,
+  STOCK_LOADOUTS,
+  WEAPON_PROFILES,
+  DEFAULT_SPAWNS,
+  DEFAULT_OBSTACLES,
+  DEFAULT_HAZARDS,
+} from "../config/gameBalance";
+
+interface JoinOptions {
+  accessToken?: string;
+  loadoutCode?: string;
+  weaponCode?: string;
+  scenario?: "ffa" | "capture";
+}
+
+interface VerifiedAuth {
+  playerId: string;
+  username: string;
+}
+
+interface ModifierItem {
+  source: "distance" | "damage" | "oil" | "spikes" | "boost";
+  value: number;
+}
+
+function rollDie(): number {
+  return Math.floor(Math.random() * 6) + 1;
+}
+
+function roll2dDetail(): { d1: number; d2: number; sum: number } {
+  const d1 = rollDie();
+  const d2 = rollDie();
+  return { d1, d2, sum: d1 + d2 };
+}
+
+function formatSigned(n: number): string {
+  return n >= 0 ? `+${n}` : `${n}`;
+}
+
+function computeFacing(dx: number, dy: number, fallback: FacingDir): FacingDir {
+  if (dx === 0 && dy === 0) return fallback;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx > 0 ? "E" : "W";
+  }
+  return dy > 0 ? "S" : "N";
+}
+
+function turnDelta(a: FacingDir, b: FacingDir): number {
+  const order: FacingDir[] = ["N", "E", "S", "W"];
+  const diff = Math.abs(order.indexOf(a) - order.indexOf(b));
+  return diff === 3 ? 1 : diff;
+}
+
+function behindTile(x: number, y: number, facing: FacingDir): { x: number; y: number } {
+  if (facing === "E") return { x: x - 1, y };
+  if (facing === "W") return { x: x + 1, y };
+  if (facing === "S") return { x, y: y - 1 };
+  return { x, y: y + 1 };
+}
+
+export class BattleRoom extends Room {
+  state = new BattleState();
+  maxClients = 4;
+  private turnTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Verify the player's Supabase JWT on the server before allowing them into the room
+  async onAuth(_client: Client, options: JoinOptions = {}): Promise<VerifiedAuth> {
+    const token = options?.accessToken;
+    if (!token) {
+      throw new Error("Authentication required. Please sign in again.");
+    }
+
+    const { data, error } = await supabaseAdmin.auth.getUser(token);
+    if (error || !data?.user) {
+      throw new Error("Invalid or expired session. Please sign in again.");
+    }
+
+    const { data: profile } = await supabaseAdmin
+      .from("players")
+      .select("username")
+      .eq("id", data.user.id)
+      .single();
+
+    return {
+      playerId: data.user.id,
+      username: profile?.username || data.user.email || "Driver",
+    };
+  }
+
+  onCreate(options: JoinOptions = {}) {
+    this.state.gridWidth = 10;
+    this.state.gridHeight = 10;
+    this.state.scenario = options.scenario === "capture" ? "capture" : "ffa";
+
+    for (const obs of DEFAULT_OBSTACLES) {
+      const item = new GridObstacle();
+      item.x = obs.x;
+      item.y = obs.y;
+      this.state.obstacles.push(item);
+    }
+
+    for (const haz of DEFAULT_HAZARDS) {
+      const tile = new HazardTile();
+      tile.x = haz.x;
+      tile.y = haz.y;
+      tile.kind = haz.kind;
+      this.state.hazards.push(tile);
+    }
+
+    this.onMessage("drop_weapon", (client: Client, payload: { kind: "oil" | "spikes" }) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) {
+        client.send("error_msg", { message: "Not your turn." });
+        return;
+      }
+      const actor = this.state.players.get(client.sessionId);
+      if (!actor || actor.eliminated || actor.hasDropped) {
+        client.send("error_msg", { message: "Dropped weapon already used this turn." });
+        return;
+      }
+      if (actor.dropAmmo <= 0) {
+        client.send("error_msg", { message: "No dropped weapon ammo left this match." });
+        return;
+      }
+      const dropKind = payload?.kind === "spikes" ? "spikes" : "oil";
+      const spot = behindTile(actor.x, actor.y, actor.facing);
+      if (!this.isTileWalkable(spot.x, spot.y)) {
+        client.send("error_msg", { message: "Cannot drop hazard there; tile is blocked." });
+        return;
+      }
+      const tile = new HazardTile();
+      tile.x = spot.x;
+      tile.y = spot.y;
+      tile.kind = dropKind;
+      this.state.hazards.push(tile);
+      actor.hasDropped = true;
+      actor.dropAmmo = Math.max(0, actor.dropAmmo - 1);
+      this.logPublic(
+        `${actor.username} dropped ${dropKind.toUpperCase()} at (${spot.x},${spot.y}) (${actor.dropAmmo} ammo left).`
+      );
+    });
+
+    this.onMessage("set_speed", (client: Client, payload: { mode: "accel" | "brake" }) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) {
+        client.send("error_msg", { message: "Not your turn." });
+        return;
+      }
+      const actor = this.state.players.get(client.sessionId);
+      if (!actor || actor.eliminated) return;
+      this.syncTireLimits(actor);
+
+      if (payload?.mode === "accel") {
+        if (actor.speed >= actor.maxSpeed) {
+          this.syncMoveRangeWithSpeed(actor);
+          client.send("error_msg", {
+            message: `Already at max speed (${actor.maxSpeed} mph with ${actor.tiresBlown} blown tires).`,
+          });
+          return;
+        }
+        actor.speed = Math.min(actor.maxSpeed, actor.speed + actor.accelRate);
+        this.syncMoveRangeWithSpeed(actor);
+        this.logPublic(
+          `${actor.username} accelerated to ${actor.speed}/${actor.maxSpeed} mph (Move Range: ${actor.moveRange} tiles).`
+        );
+      } else {
+        const prevSpeed = actor.speed;
+        actor.speed = Math.max(0, actor.speed - 15);
+        this.syncMoveRangeWithSpeed(actor);
+        if (prevSpeed - actor.speed > 10) {
+          actor.handlingStatus = Math.max(-6, actor.handlingStatus - 1);
+          const ctrl = this.runControlCheck(actor, "hard brake");
+          this.logPublic(
+            `${actor.username} braked hard to ${actor.speed}/${actor.maxSpeed} mph | ${ctrl}`
+          );
+        } else {
+          this.logPublic(
+            `${actor.username} braked to ${actor.speed}/${actor.maxSpeed} mph (Move Range: ${actor.moveRange} tiles).`
+          );
+        }
+      }
+    });
+
+    this.onMessage("ram", (client: Client, payload: { targetSessionId: string }) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) {
+        client.send("error_msg", { message: "Not your turn." });
+        return;
+      }
+      const rammer = this.state.players.get(client.sessionId);
+      const target = this.state.players.get(payload?.targetSessionId);
+      if (!rammer || rammer.eliminated || rammer.hasMoved) {
+        client.send("error_msg", { message: "Cannot ram right now." });
+        return;
+      }
+      if (!target || target.eliminated || target.sessionId === rammer.sessionId) {
+        client.send("error_msg", { message: "Invalid ram target." });
+        return;
+      }
+      const dist = Math.abs(target.x - rammer.x) + Math.abs(target.y - rammer.y);
+      if (dist > 2) {
+        client.send("error_msg", { message: "Target must be within 2 tiles to ram." });
+        return;
+      }
+      rammer.facing = computeFacing(target.x - rammer.x, target.y - rammer.y, rammer.facing);
+      rammer.hasMoved = true;
+
+      const baseDice = rammer.speed >= 40 ? 3 : rammer.speed >= 20 ? 2 : 1;
+      let rolled = 0;
+      for (let i = 0; i < baseDice; i++) rolled += rollDie();
+
+      const dmgToTarget = Math.max(5, Math.round(rolled * rammer.weightDm));
+      const dmgToRammer = Math.max(4, Math.round(rolled * target.weightDm * 0.6));
+
+      const targetSide = this.resolveHitSide(rammer, target);
+      const targetArmorVal = Number(target[targetSide] ?? 0);
+      (target[targetSide] as number) = Math.max(0, targetArmorVal - Math.ceil(dmgToTarget * 0.5));
+      this.recalculateAverageArmor(target);
+      target.hp = Math.max(0, target.hp - Math.max(4, dmgToTarget - Math.floor(targetArmorVal * 0.5)));
+
+      rammer.frontArmor = Math.max(0, rammer.frontArmor - Math.ceil(dmgToRammer * 0.5));
+      this.recalculateAverageArmor(rammer);
+      rammer.hp = Math.max(0, rammer.hp - Math.max(3, dmgToRammer - Math.floor(rammer.frontArmor * 0.5)));
+
+      rammer.handlingStatus = Math.max(-6, rammer.handlingStatus - 1);
+      const ctrl = this.runControlCheck(rammer, "ram impact");
+
+      if (target.hp === 0) {
+        target.eliminated = true;
+        rammer.score += 1;
+      }
+      if (rammer.hp === 0) {
+        rammer.eliminated = true;
+      }
+      this.logPublic(
+        `${rammer.username} RAMMED ${target.username}! Dealt ${dmgToTarget} dmg (${targetSide.replace("Armor", "").toUpperCase()}), took ${dmgToRammer} recoil | ${ctrl}`
+      );
+      this.checkMatchWinner();
+    });
+
+    this.onMessage("move", (client: Client, payload: { x: number; y: number }) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) {
+        client.send("error_msg", { message: "Not your turn." });
+        return;
+      }
+      const actor = this.state.players.get(client.sessionId);
+      if (!actor || actor.eliminated || actor.hasMoved) {
+        client.send("error_msg", { message: "Cannot move right now." });
+        return;
+      }
+      const targetX = Math.round(Number(payload?.x));
+      const targetY = Math.round(Number(payload?.y));
+      if (!this.isTileWalkable(targetX, targetY)) {
+        client.send("error_msg", { message: "Tile is blocked or out of bounds." });
+        return;
+      }
+      const distance = Math.abs(targetX - actor.x) + Math.abs(targetY - actor.y);
+      if (distance === 0 || distance > actor.moveRange) {
+        client.send("error_msg", {
+          message: `Move must be between 1 and ${actor.moveRange} tiles away.`,
+        });
+        return;
+      }
+      const dx = targetX - actor.x;
+      const dy = targetY - actor.y;
+      const nextFacing = computeFacing(dx, dy, actor.facing);
+      const turnsMade = turnDelta(actor.facing, nextFacing);
+      actor.facing = nextFacing;
+      actor.x = targetX;
+      actor.y = targetY;
+      actor.hasMoved = true;
+
+      let controlNote = "";
+      if (turnsMade > 0) {
+        actor.handlingStatus = Math.max(-6, actor.handlingStatus - turnsMade);
+        controlNote = ` | ${this.runControlCheck(actor, "turn")}`;
+      }
+      const hazardNote = this.applyHazardOnTile(actor, targetX, targetY);
+      this.logPublic(`${actor.username} moved to (${targetX},${targetY})${controlNote}${hazardNote}`);
+      this.checkMatchWinner();
+    });
+
+    this.onMessage("attack", (client: Client, payload: { targetSessionId: string }) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) {
+        client.send("error_msg", { message: "Not your turn." });
+        return;
+      }
+      const attacker = this.state.players.get(client.sessionId);
+      const target = this.state.players.get(payload?.targetSessionId);
+      if (!attacker || attacker.eliminated || attacker.hasAttacked) {
+        client.send("error_msg", { message: "Cannot attack right now." });
+        return;
+      }
+      if (!target || target.eliminated || target.sessionId === attacker.sessionId) {
+        client.send("error_msg", { message: "Invalid target." });
+        return;
+      }
+      const weapon = WEAPON_PROFILES[attacker.weaponCode] || WEAPON_PROFILES.mg;
+      const range = Math.abs(target.x - attacker.x) + Math.abs(target.y - attacker.y);
+      if (range > weapon.maxRange) {
+        client.send("error_msg", {
+          message: `Target is out of ${weapon.label} range (max ${weapon.maxRange} tiles).`,
+        });
+        return;
+      }
+
+      const modifiers: ModifierItem[] = [];
+      if (range <= 1) modifiers.push({ source: "distance", value: 1 });
+      else if (range >= 4) modifiers.push({ source: "distance", value: -1 });
+
+      let damageMod = 0;
+      if (attacker.tiresBlown > 0) damageMod -= attacker.tiresBlown;
+      if (attacker.hp < Math.ceil(attacker.maxHp * 0.5)) damageMod -= 1;
+      if (damageMod !== 0) modifiers.push({ source: "damage", value: damageMod });
+
+      if (attacker.lastTerrain === "oil") modifiers.push({ source: "oil", value: -2 });
+      else if (attacker.lastTerrain === "spikes") modifiers.push({ source: "spikes", value: -1 });
+      else if (attacker.lastTerrain === "boost") modifiers.push({ source: "boost", value: 1 });
+
+      const totalModifier = modifiers.reduce((sum, m) => sum + m.value, 0);
+      const modifierSummary =
+        modifiers.length > 0
+          ? modifiers.map((m) => `${formatSigned(m.value)} (${m.source})`).join(", ")
+          : "0 (none)";
+
+      const dice = roll2dDetail();
+      const totalRoll = dice.sum + totalModifier;
+      attacker.hasAttacked = true;
+
+      const rollHeader = `Roll: 2 Dice [${dice.d1}][${dice.d2}] is ${dice.sum} | Modifiers: ${modifierSummary} | Total : ${totalRoll} Rolled Needed: ${weapon.toHitTarget}+ | Target`;
+      if (totalRoll < weapon.toHitTarget) {
+        this.logPublic(`${attacker.username} fired at ${target.username} — ${rollHeader} (MISS)`);
+        return;
+      }
+
+      let diceSum = weapon.bonusDamage;
+      for (let i = 0; i < weapon.diceCount; i++) {
+        diceSum += rollDie();
+      }
+
+      const hitSide = this.resolveHitSide(attacker, target);
+      const sideArmorValue = Number(target[hitSide] ?? 0);
+      const absorbed = Math.min(sideArmorValue, Math.ceil(diceSum * 0.4));
+      (target[hitSide] as number) = Math.max(0, sideArmorValue - absorbed);
+      this.recalculateAverageArmor(target);
+
+      const rawDamage = Math.round(diceSum * (attacker.attackPower / 30));
+      const damage = Math.max(8, rawDamage - Math.min(target.armor, sideArmorValue));
+      target.hp = Math.max(0, target.hp - damage);
+
+      const tireHit = rollDie() >= 5 ? 6 : 3;
+      this.applyTireDamage(target, tireHit);
+
+      if (target.hp === 0) {
+        target.eliminated = true;
+        attacker.score += 1;
+      }
+
+      const sideLabel = hitSide.replace("Armor", "").toUpperCase();
+      this.logPublic(
+        `${attacker.username} hit ${target.username} — ${rollHeader} (HIT ${sideLabel}) -> ${damage} HP (absorbed ${absorbed}) & ${tireHit} tire dmg`
+      );
+      this.checkMatchWinner();
+    });
+
+    this.onMessage("end_turn", (client: Client) => {
+      if (this.state.phase !== "playing") return;
+      if (client.sessionId !== this.state.activeSessionId) return;
+      const endingPlayer = this.state.players.get(client.sessionId);
+      if (endingPlayer && !endingPlayer.eliminated && this.state.scenario === "capture") {
+        if (endingPlayer.x >= 3 && endingPlayer.x <= 6 && endingPlayer.y >= 3 && endingPlayer.y <= 6) {
+          endingPlayer.score += 1;
+          this.logPublic(`${endingPlayer.username} held the center zone (+1 pt, total ${endingPlayer.score}).`);
+        }
+      }
+      this.checkMatchWinner();
+      if (this.state.phase === "playing") {
+        this.advanceTurn();
+      }
+    });
+  }
+
+  onJoin(client: Client, options: JoinOptions = {}, auth?: VerifiedAuth) {
+    if (options.scenario === "capture" && this.state.players.size === 0) {
+      this.state.scenario = "capture";
+    }
+    const verified = auth || (client.auth as VerifiedAuth | undefined);
+    const seatIndex = this.state.players.size;
+    const spawn = DEFAULT_SPAWNS[seatIndex % DEFAULT_SPAWNS.length];
+    const loadout = STOCK_LOADOUTS[options.loadoutCode || "interceptor"] || STOCK_LOADOUTS.interceptor;
+    const chosenWeapon =
+      options.weaponCode && WEAPON_PROFILES[options.weaponCode]
+        ? options.weaponCode
+        : loadout.defaultWeapon;
+    const weaponProfile = WEAPON_PROFILES[chosenWeapon] || WEAPON_PROFILES.mg;
+
+    const car = new CarPlayer();
+    car.sessionId = client.sessionId;
+    car.playerId = verified?.playerId || client.sessionId;
+    car.username = verified?.username || `Player ${seatIndex + 1}`;
+    car.loadoutCode = loadout.code;
+    car.weaponCode = chosenWeapon;
+    car.maxWeaponRange = weaponProfile.maxRange;
+    car.team = seatIndex % 2 === 0 ? "A" : "B";
+    car.lastTerrain = "none";
+    car.facing = spawn.facing;
+    car.crashStatus = "none";
+    car.score = 0;
+    car.seatOrder = seatIndex + 1;
+    car.x = spawn.x;
+    car.y = spawn.y;
+    car.speed = 20;
+    car.maxSpeed = BASE_TOP_SPEED;
+    car.accelRate = loadout.accelRate;
+    car.weightDm = loadout.weightDm;
+    car.handlingClass = loadout.handlingClass;
+    car.handlingStatus = loadout.handlingClass;
+    car.maxHp = loadout.maxHp;
+    car.hp = loadout.maxHp;
+    car.baseMoveRange = loadout.moveRange;
+    car.attackPower = loadout.attackPower;
+
+    car.frontArmor = loadout.frontArmor;
+    car.backArmor = loadout.backArmor;
+    car.rightArmor = loadout.rightArmor;
+    car.leftArmor = loadout.leftArmor;
+    car.topArmor = loadout.topArmor;
+    car.underArmor = loadout.underArmor;
+
+    car.maxFrontArmor = loadout.frontArmor;
+    car.maxBackArmor = loadout.backArmor;
+    car.maxRightArmor = loadout.rightArmor;
+    car.maxLeftArmor = loadout.leftArmor;
+    car.maxTopArmor = loadout.topArmor;
+    car.maxUnderArmor = loadout.underArmor;
+
+    this.recalculateAverageArmor(car);
+    car.maxTireHp = loadout.tireHp;
+    car.tireHp = loadout.tireHp;
+    car.tiresBlown = 0;
+    car.dropAmmo = MAX_DROPPED_HAZARDS_PER_PLAYER;
+    this.syncTireLimits(car);
+    this.syncMoveRangeWithSpeed(car);
+
+    this.state.players.set(client.sessionId, car);
+
+    if (this.state.phase === "waiting" && this.state.players.size >= 2) {
+      this.state.phase = "playing";
+      this.state.activeSessionId = client.sessionId;
+      this.logPublic(`Match started! ${car.username} takes the first turn.`);
+      this.startTurnTimer();
+    }
+  }
+
+  onLeave(client: Client) {
+    const leaving = this.state.players.get(client.sessionId);
+    if (leaving) {
+      leaving.eliminated = true;
+      this.logPublic(`${leaving.username} left the match.`);
+    }
+    if (this.state.phase === "playing") {
+      this.checkMatchWinner();
+      if (this.state.phase === "playing" && this.state.activeSessionId === client.sessionId) {
+        this.advanceTurn();
+      }
+    }
+  }
+
+  onDispose() {
+    this.clearTurnTimer();
+  }
+
+  private clearTurnTimer() {
+    if (this.turnTimer) {
+      clearTimeout(this.turnTimer);
+      this.turnTimer = null;
+    }
+  }
+
+  private startTurnTimer() {
+    this.clearTurnTimer();
+    if (this.state.phase !== "playing") {
+      this.state.turnDeadlineMs = 0;
+      return;
+    }
+    this.state.turnDeadlineMs = Date.now() + TURN_TIMEOUT_SECONDS * 1000;
+    this.turnTimer = setTimeout(() => {
+      if (this.state.phase !== "playing") return;
+      const active = this.state.players.get(this.state.activeSessionId);
+      const activeName = active?.username || "Active player";
+      this.logPublic(`${activeName}'s turn timed out (${TURN_TIMEOUT_SECONDS}s). Advancing turn...`);
+      this.advanceTurn();
+    }, TURN_TIMEOUT_SECONDS * 1000);
+  }
+
+  private logPublic(message: string) {
+    this.broadcast("battle_log", { message });
+  }
+
+  private syncTireLimits(car: CarPlayer) {
+    const tireSpeedPenalty = car.tiresBlown * 10;
+    car.maxSpeed = Math.max(20, BASE_TOP_SPEED - tireSpeedPenalty);
+    if (car.speed > car.maxSpeed) {
+      car.speed = car.maxSpeed;
+    }
+  }
+
+  private syncMoveRangeWithSpeed(car: CarPlayer, extraDelta: number = 0) {
+    const speedBonus = Math.max(0, Math.floor((car.speed - 20) / 10));
+    const tirePenalty = Math.floor(car.tiresBlown / 2);
+    const rawRange = car.baseMoveRange + speedBonus + extraDelta - tirePenalty;
+    car.moveRange = Math.max(1, Math.min(6, rawRange));
+  }
+
+  private runControlCheck(car: CarPlayer, reason: string): string {
+    const speedPenalty = Math.floor(car.speed / 25);
+    const needed = 6 + speedPenalty;
+    const roll = roll2dDetail();
+    const total = roll.sum + car.handlingStatus;
+    if (total >= needed) {
+      return `Control OK (${reason}: [${roll.d1}][${roll.d2}]${formatSigned(car.handlingStatus)} = ${total} vs ${needed}+)`;
+    }
+    const crashRoll = roll2dDetail().sum;
+    if (crashRoll <= 6) {
+      car.crashStatus = "skid";
+      this.applyTireDamage(car, 2);
+      return `Control LOST (${reason}) -> SKID (2 tire dmg, HS: ${car.handlingStatus})`;
+    }
+    if (crashRoll <= 9) {
+      car.crashStatus = "fishtail";
+      car.speed = Math.max(5, car.speed - 5);
+      this.syncMoveRangeWithSpeed(car);
+      return `Control LOST (${reason}) -> FISHTAIL (-5 mph, HS: ${car.handlingStatus})`;
+    }
+    car.crashStatus = "spinout";
+    car.speed = Math.max(0, car.speed - 10);
+    this.applyTireDamage(car, 4);
+    return `Control LOST (${reason}) -> SPINOUT (-10 mph, 4 tire dmg, HS: ${car.handlingStatus})`;
+  }
+
+  private resolveHitSide(attacker: CarPlayer, target: CarPlayer): ArmorSide {
+    const vx = attacker.x - target.x;
+    const vy = attacker.y - target.y;
+    const toTargetFacing = computeFacing(vx, vy, target.facing);
+    const order: FacingDir[] = ["N", "E", "S", "W"];
+    const rel = (order.indexOf(toTargetFacing) - order.indexOf(target.facing) + 4) % 4;
+    if (rel === 0) return "frontArmor";
+    if (rel === 1) return "rightArmor";
+    if (rel === 2) return "backArmor";
+    return "leftArmor";
+  }
+
+  private recalculateAverageArmor(car: CarPlayer) {
+    const sum =
+      car.frontArmor +
+      car.backArmor +
+      car.rightArmor +
+      car.leftArmor +
+      car.topArmor +
+      car.underArmor;
+    car.armor = Math.round(sum / 6);
+  }
+
+  private applyTireDamage(car: CarPlayer, amount: number) {
+    const prevBlown = car.tiresBlown;
+    car.tireHp = Math.max(0, car.tireHp - amount);
+    const quarter = Math.max(1, Math.floor(car.maxTireHp / 4));
+    const lostCount = Math.min(4, Math.floor((car.maxTireHp - car.tireHp) / quarter));
+    car.tiresBlown = lostCount;
+    if (lostCount > prevBlown) {
+      car.handlingClass = Math.max(0, car.handlingClass - (lostCount - prevBlown));
+    }
+    this.syncTireLimits(car);
+    this.syncMoveRangeWithSpeed(car);
+  }
+
+  private applyHazardOnTile(car: CarPlayer, x: number, y: number): string {
+    const found = this.state.hazards.find((h) => h.x === x && h.y === y);
+    if (!found) {
+      car.lastTerrain = "none";
+      this.syncMoveRangeWithSpeed(car);
+      return "";
+    }
+    car.lastTerrain = found.kind;
+    if (found.kind === "oil") {
+      this.syncMoveRangeWithSpeed(car, -1);
+      car.handlingStatus = Math.max(-6, car.handlingStatus - 1);
+      return " | Hit OIL (-1 move, -1 HS)";
+    } else if (found.kind === "spikes") {
+      car.hp = Math.max(0, car.hp - 8);
+      this.applyTireDamage(car, 6);
+      if (car.hp === 0) car.eliminated = true;
+      return " | Hit SPIKES (-8 HP, 6 tire dmg)";
+    } else if (found.kind === "boost") {
+      car.speed = Math.min(car.maxSpeed, car.speed + 10);
+      this.syncMoveRangeWithSpeed(car, 1);
+      return " | Hit BOOST (+10 mph, +1 move)";
+    }
+    return "";
+  }
+
+  private isTileWalkable(x: number, y: number): boolean {
+    if (x < 0 || y < 0 || x >= this.state.gridWidth || y >= this.state.gridHeight) {
+      return false;
+    }
+    for (const obs of this.state.obstacles) {
+      if (obs.x === x && obs.y === y) return false;
+    }
+    for (const [, p] of this.state.players) {
+      if (!p.eliminated && p.x === x && p.y === y) return false;
+    }
+    return true;
+  }
+
+  private advanceTurn() {
+    const alive = Array.from(this.state.players.values())
+      .filter((p) => !p.eliminated)
+      .sort((a, b) => a.seatOrder - b.seatOrder);
+    if (alive.length <= 1) {
+      this.checkMatchWinner();
+      return;
+    }
+    const currentIndex = alive.findIndex((p) => p.sessionId === this.state.activeSessionId);
+    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % alive.length;
+    if (nextIndex === 0) {
+      this.state.turnNumber += 1;
+    }
+    const nextPlayer = alive[nextIndex];
+    nextPlayer.hasMoved = false;
+    nextPlayer.hasAttacked = false;
+    nextPlayer.hasDropped = false;
+    nextPlayer.crashStatus = "none";
+    nextPlayer.handlingStatus = Math.min(
+      nextPlayer.handlingClass,
+      nextPlayer.handlingStatus + Math.max(1, nextPlayer.handlingClass)
+    );
+    this.syncTireLimits(nextPlayer);
+    this.syncMoveRangeWithSpeed(nextPlayer);
+    this.state.activeSessionId = nextPlayer.sessionId;
+    this.startTurnTimer();
+  }
+
+  private checkMatchWinner() {
+    if (this.state.phase !== "playing") return;
+    if (this.state.scenario === "capture") {
+      const leader = Array.from(this.state.players.values()).find((p) => !p.eliminated && p.score >= 5);
+      if (leader) {
+        this.state.phase = "finished";
+        this.state.winnerSessionId = leader.sessionId;
+        this.state.winnerUsername = leader.username;
+        this.state.turnDeadlineMs = 0;
+        this.clearTurnTimer();
+        this.logPublic(`Match Over! Winner: ${leader.username}!`);
+        return;
+      }
+    }
+    const alive = Array.from(this.state.players.values()).filter((p) => !p.eliminated);
+    if (alive.length === 1) {
+      this.state.phase = "finished";
+      this.state.winnerSessionId = alive[0].sessionId;
+      this.state.winnerUsername = alive[0].username;
+      this.state.turnDeadlineMs = 0;
+      this.clearTurnTimer();
+      this.logPublic(`Match Over! Winner: ${alive[0].username}!`);
+    }
+  }
+}

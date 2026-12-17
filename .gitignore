@@ -1,5 +1,20 @@
+# Dependencies
 node_modules/
+
+# Compiled build outputs
 dist/
+server/dist/
+client/dist/
+
+# Environment variables & secrets (NEVER commit)
 .env
-.env.local
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# macOS & Editor files
 .DS_Store
+.vscode/
