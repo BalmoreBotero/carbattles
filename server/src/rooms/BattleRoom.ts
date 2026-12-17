@@ -14,8 +14,11 @@ import {
   DEFAULT_HAZARDS,
 } from "../config/gameBalance";
 
+const MAX_DRIVER_NAME_LENGTH = 16;
+
 interface JoinOptions {
   accessToken?: string;
+  driverName?: string;
   loadoutCode?: string;
   weaponCode?: string;
   scenario?: "ffa" | "capture";
@@ -29,6 +32,14 @@ interface VerifiedAuth {
 interface ModifierItem {
   source: "distance" | "damage" | "oil" | "spikes" | "boost";
   value: number;
+}
+
+// Allows any characters; trims outer whitespace and rejects empty/spaces-only names
+function normalizeDriverName(raw?: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return Array.from(trimmed).slice(0, MAX_DRIVER_NAME_LENGTH).join("");
 }
 
 function rollDie(): number {
@@ -72,7 +83,7 @@ export class BattleRoom extends Room {
   private turnTimer: ReturnType<typeof setTimeout> | null = null;
   private hasMatchLocked = false;
 
-  // Verify the player's Supabase JWT on the server before allowing them into the room
+  // Verify the Supabase JWT and strictly require a non-blank Driver Name (never expose email)
   async onAuth(_client: Client, options: JoinOptions = {}): Promise<VerifiedAuth> {
     const token = options?.accessToken;
     if (!token) {
@@ -84,15 +95,35 @@ export class BattleRoom extends Room {
       throw new Error("Invalid or expired session. Please sign in again.");
     }
 
+    const requestedName = normalizeDriverName(options?.driverName);
+    if (!requestedName) {
+      throw new Error("Driver Name is required and cannot be only spaces.");
+    }
+
     const { data: profile } = await supabaseAdmin
       .from("players")
       .select("username")
       .eq("id", data.user.id)
-      .single();
+      .maybeSingle();
+
+    const savedName = typeof profile?.username === "string" ? profile.username : "";
+
+    if (requestedName !== savedName) {
+      const { error: updateError } = await supabaseAdmin
+        .from("players")
+        .update({ username: requestedName })
+        .eq("id", data.user.id);
+      if (updateError) {
+        console.warn(
+          `Could not persist driver name for ${data.user.id}:`,
+          updateError.message
+        );
+      }
+    }
 
     return {
       playerId: data.user.id,
-      username: profile?.username || data.user.email || "Driver",
+      username: requestedName,
     };
   }
 
@@ -420,7 +451,7 @@ export class BattleRoom extends Room {
     const car = new CarPlayer();
     car.sessionId = client.sessionId;
     car.playerId = verified?.playerId || client.sessionId;
-    car.username = verified?.username || `Player ${seatIndex + 1}`;
+    car.username = verified?.username || `Driver ${seatIndex + 1}`;
     car.loadoutCode = loadout.code;
     car.weaponCode = chosenWeapon;
     car.maxWeaponRange = weaponProfile.maxRange;

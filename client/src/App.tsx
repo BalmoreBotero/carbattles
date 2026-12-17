@@ -16,6 +16,8 @@ const API_BASE_URL = SERVER_URL.replace(/^ws:/i, "http:")
   .replace(/^wss:/i, "https:")
   .replace(/\/+$/, "");
 
+const MAX_DRIVER_NAME_LENGTH = 16;
+
 const WEAPON_SHORT_NAMES: Record<string, string> = {
   mg: "MG",
   autocannon: "AC",
@@ -41,6 +43,23 @@ interface PendingAttackState {
   startedAt: number;
 }
 
+// Allows any characters; trims outer whitespace and rejects empty/spaces-only names
+function normalizeDriverName(raw?: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return Array.from(trimmed).slice(0, MAX_DRIVER_NAME_LENGTH).join("");
+}
+
+function getDriverNameStorageKey(userId: string): string {
+  return `car_battles_driver_name_${userId}`;
+}
+
+function isAccountEmail(value: string, accountEmail?: string | null): boolean {
+  if (!accountEmail) return false;
+  return value.trim().toLowerCase() === accountEmail.trim().toLowerCase();
+}
+
 function getTotalArmor(p: ArenaPlayerView): number {
   return (
     p.frontArmor +
@@ -56,34 +75,23 @@ function parseAttackLog(message: string): {
   verdict: "hit" | "miss" | null;
   damage: number | null;
 } {
-  if (/timed out|dropped|left the match|match is over/i.test(message)) {
+  if (/timed out|dropped|left the match|match is over|first action/i.test(message)) {
     return { verdict: null, damage: null };
   }
 
-  const lower = message.toLowerCase();
-  const dmgMatch =
-    message.match(/\b(\d+)\s*(?:dmg|damage|hp)\b/i) ||
-    message.match(/\b(?:dmg|damage)[:\s]+(\d+)\b/i);
-  const damage = dmgMatch ? Number(dmgMatch[1]) : null;
-
-  if (
-    /\b(miss|missed|misses|no hit|evaded|didn't hit|did not hit|failed to hit)\b/.test(
-      lower
-    )
-  ) {
+  // Match exact server combat-result endings so any driver name (even "(MISS)" or "99 dmg") cannot cause a false badge
+  if (/\|\s*Target\s+\(MISS\)\s*$/i.test(message)) {
     return { verdict: "miss", damage: null };
   }
 
-  if (
-    /\b(hit|hits|struck|damaged|dealt|deals|destroyed|eliminated|blew|critical)\b/.test(
-      lower
-    ) ||
-    (damage !== null && damage > 0)
-  ) {
-    return { verdict: "hit", damage };
+  const hitEndMatch = message.match(
+    /\|\s*Target\s+\(HIT\s+[A-Z]+\)\s*->\s*(\d+)\s*HP\b/i
+  );
+  if (hitEndMatch) {
+    return { verdict: "hit", damage: Number(hitEndMatch[1]) };
   }
 
-  return { verdict: null, damage };
+  return { verdict: null, damage: null };
 }
 
 function formatSigned(n: number): string {
@@ -189,6 +197,7 @@ export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [driverName, setDriverName] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [battleLog, setBattleLog] = useState<string[]>([]);
   const [logExpanded, setLogExpanded] = useState<boolean>(false);
@@ -274,6 +283,54 @@ export function App() {
     };
   }, []);
 
+  // Load saved non-email Driver Name (Supabase players.username first, localStorage fallback)
+  useEffect(() => {
+    const userId = session?.user?.id;
+    const accountEmail = session?.user?.email;
+    if (!userId) {
+      setDriverName("");
+      return;
+    }
+
+    let cancelled = false;
+    let fallbackName = "";
+    try {
+      const stored = localStorage.getItem(getDriverNameStorageKey(userId)) || "";
+      const cleanedStored = normalizeDriverName(stored);
+      if (cleanedStored && !isAccountEmail(cleanedStored, accountEmail)) {
+        fallbackName = cleanedStored;
+      } else if (cleanedStored && isAccountEmail(cleanedStored, accountEmail)) {
+        localStorage.removeItem(getDriverNameStorageKey(userId));
+      }
+    } catch {
+      fallbackName = "";
+    }
+    setDriverName(fallbackName);
+
+    supabase
+      .from("players")
+      .select("username")
+      .eq("id", userId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        const dbName = typeof data?.username === "string" ? data.username : "";
+        const cleanedDbName = normalizeDriverName(dbName);
+        if (cleanedDbName && !isAccountEmail(cleanedDbName, accountEmail)) {
+          setDriverName(cleanedDbName);
+          try {
+            localStorage.setItem(getDriverNameStorageKey(userId), cleanedDbName);
+          } catch {
+            // ignore storage errors in restricted webviews
+          }
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id, session?.user?.email]);
+
   useEffect(() => {
     if (phase !== "playing" || !turnDeadlineMs || disconnected) {
       setTurnSecondsLeft(0);
@@ -332,6 +389,13 @@ export function App() {
         setStatusMsg(body?.error || "Failed to delete account.");
         return;
       }
+      if (session.user?.id) {
+        try {
+          localStorage.removeItem(getDriverNameStorageKey(session.user.id));
+        } catch {
+          // ignore storage errors
+        }
+      }
       await leaveRoomSafely();
       await supabase.auth.signOut();
       setStatusMsg("Your account has been permanently deleted.");
@@ -371,6 +435,17 @@ export function App() {
 
   async function joinBattle() {
     if (!session?.user || !session?.access_token) return;
+
+    const cleanedDriverName = normalizeDriverName(driverName);
+    if (!cleanedDriverName) {
+      setStatusMsg(
+        driverName.length > 0
+          ? "Driver Name cannot be only spaces."
+          : "Please enter a Driver Name before joining a match."
+      );
+      return;
+    }
+
     intentionalLeaveRef.current = false;
     clearPendingAttackTimer();
     pendingAttackRef.current = null;
@@ -380,6 +455,14 @@ export function App() {
     setStatusMsg("Ensuring starter vehicle...");
     setBattleLog([]);
     setLogExpanded(false);
+
+    setDriverName(cleanedDriverName);
+    try {
+      localStorage.setItem(getDriverNameStorageKey(session.user.id), cleanedDriverName);
+    } catch {
+      // ignore storage errors in restricted webviews
+    }
+
     try {
       const { error: rpcError } = await supabase.rpc("ensure_starter_vehicle", {
         target_player_id: session.user.id,
@@ -392,6 +475,7 @@ export function App() {
       const colyseusClient = new Client(SERVER_URL);
       const joinedRoom = await colyseusClient.joinOrCreate("battle_room", {
         accessToken: session.access_token,
+        driverName: cleanedDriverName,
         loadoutCode,
         weaponCode,
         scenario,
@@ -696,6 +780,10 @@ export function App() {
     );
   }
 
+  const trimmedDriverName = driverName.trim();
+  const driverNameIsEmpty = trimmedDriverName.length === 0;
+  const driverNameOnlySpaces = driverName.length > 0 && trimmedDriverName.length === 0;
+
   const selfPlayer = players.find((p) => p.isSelf);
   const allOpponents = players.filter((p) => !p.isSelf);
   const activeEnemies = allOpponents.filter((p) => !p.eliminated);
@@ -747,7 +835,7 @@ export function App() {
   const displayWinner =
     winnerUsername ||
     players.find((p) => p.sessionId === winnerSessionId)?.username ||
-    winnerSessionId;
+    "Driver";
 
   const tireColor = selfPlayer
     ? getConditionColor(selfPlayer.tireHp, selfPlayer.maxTireHp)
@@ -845,9 +933,51 @@ export function App() {
           <div>
             <h2 style={{ margin: 0, fontSize: 17 }}>Garage — Match Setup</h2>
             <p style={{ margin: "4px 0 0", fontSize: 12, color: "#8b949e" }}>
-              Choose your vehicle, weapon, and scenario for a 2–4 player match.
+              Choose your driver name, vehicle, weapon, and scenario for a 2–4 player match.
             </p>
           </div>
+
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
+            <span style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+              <strong>
+                Driver Name <span style={{ color: "#ff7b72" }}>*</span>
+              </strong>
+              <span style={{ fontSize: 11, color: "#8b949e" }}>
+                {driverName.length}/{MAX_DRIVER_NAME_LENGTH}
+              </span>
+            </span>
+            <input
+              type="text"
+              required
+              aria-required="true"
+              aria-invalid={driverNameOnlySpaces}
+              maxLength={MAX_DRIVER_NAME_LENGTH}
+              placeholder="Enter your driver name (required)"
+              value={driverName}
+              onChange={(e) => {
+                setDriverName(e.target.value);
+                if (statusMsg) setStatusMsg("");
+              }}
+              style={{
+                padding: "10px 12px",
+                width: "100%",
+                borderColor: driverNameOnlySpaces ? "#da3633" : undefined,
+              }}
+            />
+            {driverNameOnlySpaces ? (
+              <span style={{ fontSize: 11, color: "#ff7b72", fontWeight: 600 }}>
+                Driver Name cannot be only spaces.
+              </span>
+            ) : driverNameIsEmpty ? (
+              <span style={{ fontSize: 11, color: "#f2cc60" }}>
+                Required before joining. Any characters allowed (up to {MAX_DRIVER_NAME_LENGTH}).
+              </span>
+            ) : (
+              <span style={{ fontSize: 11, color: "#8b949e" }}>
+                Shown on your vehicle, enemy targets, and battle log. Saved when you join.
+              </span>
+            )}
+          </label>
 
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
             <strong>Stock Loadout</strong>
@@ -888,6 +1018,7 @@ export function App() {
           </label>
 
           <button
+            disabled={driverNameIsEmpty}
             onClick={joinBattle}
             style={{
               marginTop: 4,
@@ -898,7 +1029,7 @@ export function App() {
               color: "#11161d",
               fontSize: 15,
               fontWeight: 800,
-              cursor: "pointer",
+              cursor: driverNameIsEmpty ? "not-allowed" : "pointer",
             }}
           >
             Join 2–4 Player Battle Room
@@ -990,7 +1121,7 @@ export function App() {
                 }}
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
                     <span
                       style={{
                         width: 10,
@@ -1001,8 +1132,24 @@ export function App() {
                         flexShrink: 0,
                       }}
                     />
-                    <strong style={{ fontSize: 13 }}>YOU [{selfPlayer.facing}]</strong>
-                    <strong style={{ color: "#7ee787", fontSize: 13 }}>{selfPlayer.hp} HP</strong>
+                    <strong
+                      title={selfPlayer.username}
+                      style={{
+                        fontSize: 13,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        minWidth: 0,
+                      }}
+                    >
+                      {selfPlayer.username}
+                    </strong>
+                    <strong style={{ fontSize: 12, color: "#c9d1d9", flexShrink: 0 }}>
+                      [{selfPlayer.facing}]
+                    </strong>
+                    <strong style={{ color: "#7ee787", fontSize: 12, flexShrink: 0 }}>
+                      {selfPlayer.hp} HP
+                    </strong>
                   </div>
                   <div style={{ color: "#c9d1d9" }}>
                     <span style={{ color: "#8b949e" }}>Spd:</span> {selfPlayer.speed}/{selfPlayer.maxSpeed}
@@ -1153,6 +1300,7 @@ export function App() {
                             }}
                           />
                           <span
+                            title={enemy.username}
                             style={{
                               fontWeight: 600,
                               overflow: "hidden",

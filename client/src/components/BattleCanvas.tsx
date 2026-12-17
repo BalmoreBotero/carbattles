@@ -511,12 +511,16 @@ export function BattleCanvas({
       layer.fill("#f0f6fc");
     });
 
-    // 7. SECOND PASS: FLOATING HP PILL LABELS (always crisp & on top)
+    // 7. SECOND PASS: FLOATING DRIVER NAME + HP PILL LABELS (always crisp & on top)
     const hpFontSize = Math.min(13, Math.max(8, Math.floor(tileSize * 0.24)));
     coloredPlayers.forEach((p) => {
       if (p.eliminated) return;
       const dir = (p.facing || "E").toUpperCase();
-      const label = `${p.isSelf ? "YOU" : p.username.slice(0, 6)} [${dir}] ${p.hp}`;
+      const rawName = (p.username || "Driver").trim();
+      const nameChars = Array.from(rawName);
+      const displayName =
+        nameChars.length > 10 ? `${nameChars.slice(0, 9).join("")}…` : rawName;
+      const label = `${displayName} [${dir}] ${p.hp}`;
       const hpText = new Text({
         text: label,
         style: {
@@ -533,8 +537,12 @@ export function BattleCanvas({
       const pillY = p.y === 0 ? p.y * tileSize + tileSize + 1 : p.y * tileSize - pillH - 1;
 
       layer.roundRect(pillX, pillY, pillW, pillH, 3);
-      layer.fill({ color: "#0d1117", alpha: 0.85 });
-      layer.stroke({ width: 1, color: p.color || VEHICLE_PALETTE[0], alpha: 0.8 });
+      layer.fill({ color: "#0d1117", alpha: p.isSelf ? 0.94 : 0.85 });
+      layer.stroke({
+        width: p.isSelf ? 1.5 : 1,
+        color: p.color || VEHICLE_PALETTE[0],
+        alpha: p.isSelf ? 1 : 0.8,
+      });
 
       hpText.x = pillX + 3;
       hpText.y = pillY + 1;
