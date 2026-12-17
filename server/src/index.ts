@@ -5,6 +5,7 @@ import { createServer } from "http";
 import { Server } from "colyseus";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { BattleRoom } from "./rooms/BattleRoom";
+import { SpectatorRoom } from "./rooms/SpectatorRoom";
 import { supabaseAdmin } from "./lib/supabaseAdmin";
 
 const port = Number(process.env.PORT) || 2567;
@@ -75,6 +76,7 @@ const gameServer = new Server({
   transport: new WebSocketTransport({ server: httpServer }),
 });
 gameServer.define("battle_room", BattleRoom);
+gameServer.define("spectator_room", SpectatorRoom);
 
 gameServer.listen(port, "0.0.0.0").then(() => {
   console.log(`Car Battles server listening on port ${port}`);

@@ -9,6 +9,7 @@ import {
   type ArenaObstacleView,
   type ArenaHazardView,
 } from "./components/BattleCanvas";
+import { SpectatorView } from "./components/SpectatorView";
 
 const SERVER_URL =
   (import.meta.env.VITE_GAME_SERVER_URL as string) || "http://localhost:2567";
@@ -41,6 +42,11 @@ interface PendingAttackState {
   logDamage: number | null;
   hasStateUpdate: boolean;
   startedAt: number;
+}
+
+function getIsSpectateFromUrl(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("view") === "spectate";
 }
 
 // Allows any characters; trims outer whitespace and rejects empty/spaces-only names
@@ -194,6 +200,7 @@ const pillStyle: React.CSSProperties = {
 };
 
 export function App() {
+  const [isSpectating, setIsSpectating] = useState<boolean>(getIsSpectateFromUrl);
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -224,6 +231,16 @@ export function App() {
   const prevIsMyTurnRef = useRef<boolean>(false);
   const pendingAttackRef = useRef<PendingAttackState | null>(null);
   const attackTimerRef = useRef<number | null>(null);
+
+  function openSpectatorView() {
+    window.history.pushState({}, "", `${window.location.pathname}?view=spectate`);
+    setIsSpectating(true);
+  }
+
+  function closeSpectatorView() {
+    window.history.pushState({}, "", window.location.pathname);
+    setIsSpectating(false);
+  }
 
   function clearPendingAttackTimer() {
     if (attackTimerRef.current !== null) {
@@ -271,6 +288,14 @@ export function App() {
     resetMatchState();
     intentionalLeaveRef.current = false;
   }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setIsSpectating(getIsSpectateFromUrl());
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -341,8 +366,8 @@ export function App() {
       setTurnSecondsLeft(remaining);
     };
     updateCountdown();
-    const interval = setInterval(updateCountdown, 500);
-    return () => clearInterval(interval);
+    const interval = window.setInterval(updateCountdown, 500);
+    return () => window.clearInterval(interval);
   }, [phase, turnDeadlineMs, disconnected]);
 
   async function handleSignIn(mode: "signin" | "signup") {
@@ -712,6 +737,16 @@ export function App() {
     }
   }
 
+  // PUBLIC SPECTATOR VIEW (NO SIGN-IN REQUIRED)
+  if (isSpectating) {
+    return (
+      <SpectatorView
+        backLabel={session ? "Back to Garage" : "Back to Sign In"}
+        onBack={closeSpectatorView}
+      />
+    );
+  }
+
   // SIGN-IN SCREEN
   if (!session) {
     return (
@@ -781,6 +816,32 @@ export function App() {
               Sign Up
             </button>
           </div>
+
+          <div
+            style={{
+              marginTop: 18,
+              paddingTop: 14,
+              borderTop: "1px solid #21262d",
+              textAlign: "center",
+            }}
+          >
+            <a
+              href="?view=spectate"
+              onClick={(e) => {
+                e.preventDefault();
+                openSpectatorView();
+              }}
+              style={{
+                color: "#58a6ff",
+                fontSize: 13,
+                fontWeight: 600,
+                textDecoration: "none",
+              }}
+            >
+              Watch Live Matches (No Sign-In Required) →
+            </a>
+          </div>
+
           {statusMsg && (
             <p style={{ marginTop: 14, marginBottom: 0, fontSize: 13, color: "#ff7b72" }}>
               {statusMsg}

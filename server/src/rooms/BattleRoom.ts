@@ -2,6 +2,13 @@ import { Room, Client, ServerError } from "colyseus";
 import { BattleState, CarPlayer, GridObstacle, HazardTile } from "./BattleState";
 import { supabaseAdmin } from "../lib/supabaseAdmin";
 import {
+  appendMatchLog,
+  removeMatch,
+  updateMatchSnapshot,
+  type MatchPhase,
+  type SpectatorPlayerView,
+} from "../lib/matchRegistry";
+import {
   type FacingDir,
   type ArmorSide,
   BASE_TOP_SPEED,
@@ -521,6 +528,8 @@ export class BattleRoom extends Room {
       this.logPublic(
         `${car.username} joined the match (${this.state.players.size}/${this.maxClients} players). Timer remains paused until the first action.`
       );
+    } else {
+      this.publishSnapshot();
     }
   }
 
@@ -529,6 +538,11 @@ export class BattleRoom extends Room {
     if (this.state.phase === "waiting") {
       if (leaving) {
         this.state.players.delete(client.sessionId);
+      }
+      if (this.state.players.size === 0) {
+        removeMatch(this.roomId);
+      } else {
+        this.publishSnapshot();
       }
       return;
     }
@@ -547,6 +561,94 @@ export class BattleRoom extends Room {
 
   onDispose() {
     this.clearTurnTimer();
+    removeMatch(this.roomId);
+  }
+
+  private publishSnapshot() {
+    if (this.state.players.size === 0) {
+      removeMatch(this.roomId);
+      return;
+    }
+
+    const phase: MatchPhase =
+      this.state.phase === "playing"
+        ? "playing"
+        : this.state.phase === "finished"
+          ? "finished"
+          : "waiting";
+
+    const obstacles: Array<{ x: number; y: number }> = [];
+    this.state.obstacles.forEach((o) => {
+      obstacles.push({ x: o.x, y: o.y });
+    });
+
+    const hazards: Array<{ x: number; y: number; kind: string }> = [];
+    this.state.hazards.forEach((h) => {
+      hazards.push({ x: h.x, y: h.y, kind: h.kind });
+    });
+
+    // Exclude playerId/emails completely from spectator payloads and sort by seatOrder
+    const players: SpectatorPlayerView[] = Array.from(this.state.players.values())
+      .sort((a, b) => a.seatOrder - b.seatOrder)
+      .map((p) => ({
+        sessionId: p.sessionId,
+        username: p.username,
+        loadoutCode: p.loadoutCode || "interceptor",
+        weaponCode: p.weaponCode || "mg",
+        maxWeaponRange: p.maxWeaponRange ?? 3,
+        lastTerrain: p.lastTerrain || "none",
+        facing: p.facing || "E",
+        crashStatus: p.crashStatus || "none",
+        score: p.score ?? 0,
+        x: p.x,
+        y: p.y,
+        speed: p.speed ?? 20,
+        maxSpeed: p.maxSpeed ?? 80,
+        handlingClass: p.handlingClass ?? 3,
+        handlingStatus: p.handlingStatus ?? 3,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        moveRange: p.moveRange ?? 3,
+        tireHp: p.tireHp ?? 20,
+        maxTireHp: p.maxTireHp ?? 20,
+        tiresBlown: p.tiresBlown ?? 0,
+        dropAmmo: p.dropAmmo ?? 0,
+        frontArmor: p.frontArmor ?? 15,
+        backArmor: p.backArmor ?? 5,
+        rightArmor: p.rightArmor ?? 10,
+        leftArmor: p.leftArmor ?? 10,
+        topArmor: p.topArmor ?? 5,
+        underArmor: p.underArmor ?? 5,
+        maxFrontArmor: p.maxFrontArmor ?? p.frontArmor ?? 15,
+        maxBackArmor: p.maxBackArmor ?? p.backArmor ?? 5,
+        maxRightArmor: p.maxRightArmor ?? p.rightArmor ?? 10,
+        maxLeftArmor: p.maxLeftArmor ?? p.leftArmor ?? 10,
+        maxTopArmor: p.maxTopArmor ?? p.topArmor ?? 5,
+        maxUnderArmor: p.maxUnderArmor ?? p.underArmor ?? 5,
+        hasMoved: Boolean(p.hasMoved),
+        hasAttacked: Boolean(p.hasAttacked),
+        hasDropped: Boolean(p.hasDropped),
+        eliminated: Boolean(p.eliminated),
+        isActive: p.sessionId === this.state.activeSessionId,
+        isSelf: false,
+      }));
+
+    updateMatchSnapshot({
+      roomId: this.roomId,
+      phase,
+      scenario: this.state.scenario || "ffa",
+      gridWidth: this.state.gridWidth,
+      gridHeight: this.state.gridHeight,
+      turnNumber: this.state.turnNumber,
+      turnDeadlineMs: this.state.turnDeadlineMs ?? 0,
+      activeSessionId: this.state.activeSessionId,
+      winnerSessionId: this.state.winnerSessionId,
+      winnerUsername: this.state.winnerUsername,
+      maxClients: this.maxClients,
+      obstacles,
+      hazards,
+      players,
+    });
   }
 
   // Spawn 0-3 each of oil, spikes, and boost; keep multiples in different quadrants and off player spawns
@@ -622,10 +724,10 @@ export class BattleRoom extends Room {
     this.lockRoomSafely();
     console.log(`Room ${this.roomId} locked and turn timer started after first ${reason}.`);
     if (this.state.phase === "playing") {
+      this.startTurnTimer();
       this.logPublic(
         `First action (${reason})! Match locked and ${TURN_TIMEOUT_SECONDS}s turn timer started.`
       );
-      this.startTurnTimer();
     }
   }
 
@@ -654,6 +756,8 @@ export class BattleRoom extends Room {
 
   private logPublic(message: string) {
     this.broadcast("battle_log", { message });
+    appendMatchLog(this.roomId, message);
+    this.publishSnapshot();
   }
 
   private syncTireLimits(car: CarPlayer) {
@@ -802,6 +906,7 @@ export class BattleRoom extends Room {
       this.clearTurnTimer();
       this.state.turnDeadlineMs = 0;
     }
+    this.publishSnapshot();
   }
 
   private checkMatchWinner() {
