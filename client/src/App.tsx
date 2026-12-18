@@ -842,6 +842,28 @@ export function App() {
             </a>
           </div>
 
+          <nav
+            aria-label="Site links"
+            style={{
+              marginTop: 12,
+              display: "flex",
+              justifyContent: "center",
+              gap: 14,
+              fontSize: 12,
+              color: "#8b949e",
+            }}
+          >
+            <a href="/about/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              About
+            </a>
+            <a href="/privacy/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              Privacy
+            </a>
+            <a href="/support/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              Support
+            </a>
+          </nav>
+
           {statusMsg && (
             <p style={{ marginTop: 14, marginBottom: 0, fontSize: 13, color: "#ff7b72" }}>
               {statusMsg}
@@ -1129,6 +1151,28 @@ export function App() {
           >
             Join 2–4 Player Battle Room
           </button>
+
+          <nav
+            aria-label="Site links"
+            style={{
+              marginTop: 12,
+              display: "flex",
+              justifyContent: "center",
+              gap: 14,
+              fontSize: 12,
+              color: "#8b949e",
+            }}
+          >
+            <a href="/about/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              About
+            </a>
+            <a href="/privacy/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              Privacy
+            </a>
+            <a href="/support/" style={{ color: "#8b949e", textDecoration: "none" }}>
+              Support
+            </a>
+          </nav>
         </div>
       ) : (
         /* ACTIVE MATCH HUD */
