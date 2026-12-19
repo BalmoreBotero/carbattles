@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Client, Room } from "@colyseus/sdk";
 import { supabase } from "./lib/supabase";
@@ -24,6 +24,44 @@ const WEAPON_SHORT_NAMES: Record<string, string> = {
   autocannon: "AC",
   rocket: "Rocket",
 };
+
+interface GarageProfileView {
+  id: string;
+  driverName: string;
+  driverNameCustomized: boolean;
+  driverNameChangedAt: string | null;
+  nextDriverNameChangeAt: string | null;
+  credits: number;
+  wins: number;
+  losses: number;
+  matchesPlayed: number;
+}
+
+interface GarageVehicleView {
+  id: string;
+  name: string;
+  chassisCode: string;
+  maxHp: number;
+  moveRange: number;
+  handlingClass: number;
+  weightDm: number;
+  accelRate: number;
+  tireHp: number;
+  weaponCode: string;
+  weaponLabel: string;
+  maxWeaponRange: number;
+  weaponSlot2: string | null;
+  weaponSlot2Label: string | null;
+  primaryColor: string;
+  trimColor: string;
+  hoodGraphic: string;
+  frontArmor: number;
+  backArmor: number;
+  rightArmor: number;
+  leftArmor: number;
+  topArmor: number;
+  underArmor: number;
+}
 
 interface AttackResultView {
   targetSessionId: string;
@@ -57,6 +95,22 @@ function normalizeDriverName(raw?: unknown): string {
   return Array.from(trimmed).slice(0, MAX_DRIVER_NAME_LENGTH).join("");
 }
 
+function parseIsoMs(iso?: unknown): number {
+  if (typeof iso !== "string" || !iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatCooldownRemaining(msRemaining: number): string {
+  if (msRemaining <= 0) return "";
+  const totalMinutes = Math.max(1, Math.ceil(msRemaining / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
+}
+
 function getDriverNameStorageKey(userId: string): string {
   return `car_battles_driver_name_${userId}`;
 }
@@ -85,7 +139,6 @@ function parseAttackLog(message: string): {
     return { verdict: null, damage: null };
   }
 
-  // Match exact server combat-result endings so any driver name (even "(MISS)" or "99 dmg") cannot cause a false badge
   if (/\|\s*Target\s+\(MISS\)\s*$/i.test(message)) {
     return { verdict: "miss", damage: null };
   }
@@ -204,12 +257,25 @@ export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+
   const [driverName, setDriverName] = useState("");
+  const [savedDriverName, setSavedDriverName] = useState("");
+  const [nextNameChangeMs, setNextNameChangeMs] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [isEditingName, setIsEditingName] = useState<boolean>(false);
+  const [isSavingName, setIsSavingName] = useState<boolean>(false);
+  const [nameFeedback, setNameFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+
+  const [garageProfile, setGarageProfile] = useState<GarageProfileView | null>(null);
+  const [garageVehicle, setGarageVehicle] = useState<GarageVehicleView | null>(null);
+  const [garageLoading, setGarageLoading] = useState<boolean>(false);
+
   const [statusMsg, setStatusMsg] = useState("");
   const [battleLog, setBattleLog] = useState<string[]>([]);
   const [logExpanded, setLogExpanded] = useState<boolean>(false);
-  const [loadoutCode, setLoadoutCode] = useState<string>("interceptor");
-  const [weaponCode, setWeaponCode] = useState<string>("mg");
   const [scenario, setScenario] = useState<"ffa" | "capture">("ffa");
   const [room, setRoom] = useState<Room<any> | null>(null);
   const [phase, setPhase] = useState<string>("idle");
@@ -226,11 +292,15 @@ export function App() {
   const [hazards, setHazards] = useState<ArenaHazardView[]>([]);
   const [attackResult, setAttackResult] = useState<AttackResultView | null>(null);
 
+  const sessionRef = useRef<Session | null>(null);
+  const driverNameInputRef = useRef<HTMLInputElement | null>(null);
   const intentionalLeaveRef = useRef<boolean>(false);
   const phaseRef = useRef<string>("idle");
   const prevIsMyTurnRef = useRef<boolean>(false);
   const pendingAttackRef = useRef<PendingAttackState | null>(null);
   const attackTimerRef = useRef<number | null>(null);
+
+  sessionRef.current = session;
 
   function openSpectatorView() {
     window.history.pushState({}, "", `${window.location.pathname}?view=spectate`);
@@ -248,6 +318,77 @@ export function App() {
       attackTimerRef.current = null;
     }
   }
+
+  const refreshGarageData = useCallback(async (preserveTypedInput: boolean) => {
+    const activeSession = sessionRef.current;
+    const userId = activeSession?.user?.id;
+    const accountEmail = activeSession?.user?.email;
+    const token = activeSession?.access_token;
+    if (!userId || !token) return;
+
+    setGarageLoading(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/garage`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        console.warn("GET /api/garage warning:", body?.error);
+        return;
+      }
+
+      const prof: GarageProfileView | null = body?.profile || null;
+      const veh: GarageVehicleView | null = body?.vehicle || null;
+      if (prof) setGarageProfile(prof);
+      if (veh) setGarageVehicle(veh);
+
+      const unlockMs = parseIsoMs(prof?.nextDriverNameChangeAt);
+      setNextNameChangeMs(unlockMs);
+      setNowMs(Date.now());
+
+      const dbSavedName =
+        prof?.driverNameCustomized && typeof prof.driverName === "string"
+          ? normalizeDriverName(prof.driverName)
+          : "";
+
+      if (dbSavedName && !isAccountEmail(dbSavedName, accountEmail)) {
+        setSavedDriverName(dbSavedName);
+        if (!preserveTypedInput || unlockMs > Date.now()) {
+          setDriverName(dbSavedName);
+          setIsEditingName(false);
+        } else {
+          setDriverName((prev) => (normalizeDriverName(prev) ? prev : dbSavedName));
+        }
+        try {
+          localStorage.setItem(getDriverNameStorageKey(userId), dbSavedName);
+        } catch {
+          // ignore storage errors in restricted webviews
+        }
+      } else {
+        setSavedDriverName("");
+        if (!preserveTypedInput) {
+          let cached = "";
+          try {
+            const rawCached = localStorage.getItem(getDriverNameStorageKey(userId)) || "";
+            const cleanedCached = normalizeDriverName(rawCached);
+            if (cleanedCached && !isAccountEmail(cleanedCached, accountEmail)) {
+              cached = cleanedCached;
+            }
+          } catch {
+            cached = "";
+          }
+          setDriverName(cached);
+          setIsEditingName(true);
+        }
+      }
+    } catch (err) {
+      console.warn("refreshGarageData network warning:", err);
+    } finally {
+      setGarageLoading(false);
+    }
+  }, []);
 
   function resetMatchState() {
     clearPendingAttackTimer();
@@ -287,6 +428,8 @@ export function App() {
     }
     resetMatchState();
     intentionalLeaveRef.current = false;
+    setIsEditingName(false);
+    void refreshGarageData(true);
   }
 
   useEffect(() => {
@@ -308,53 +451,37 @@ export function App() {
     };
   }, []);
 
-  // Load saved non-email Driver Name (Supabase players.username first, localStorage fallback)
+  // Load saved Driver Name, 24h cooldown state, 1000 starting credits, and 1 free starter vehicle
   useEffect(() => {
     const userId = session?.user?.id;
-    const accountEmail = session?.user?.email;
     if (!userId) {
       setDriverName("");
+      setSavedDriverName("");
+      setNextNameChangeMs(0);
+      setIsEditingName(false);
+      setGarageProfile(null);
+      setGarageVehicle(null);
+      setNameFeedback(null);
       return;
     }
+    void refreshGarageData(false);
+  }, [session?.user?.id, refreshGarageData]);
 
-    let cancelled = false;
-    let fallbackName = "";
-    try {
-      const stored = localStorage.getItem(getDriverNameStorageKey(userId)) || "";
-      const cleanedStored = normalizeDriverName(stored);
-      if (cleanedStored && !isAccountEmail(cleanedStored, accountEmail)) {
-        fallbackName = cleanedStored;
-      } else if (cleanedStored && isAccountEmail(cleanedStored, accountEmail)) {
-        localStorage.removeItem(getDriverNameStorageKey(userId));
-      }
-    } catch {
-      fallbackName = "";
+  // Local browser-only clock update for the 24h Driver Name cooldown display (zero server polling)
+  useEffect(() => {
+    if (room || !nextNameChangeMs || nextNameChangeMs <= Date.now()) {
+      return;
     }
-    setDriverName(fallbackName);
-
-    supabase
-      .from("players")
-      .select("username")
-      .eq("id", userId)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (cancelled || error) return;
-        const dbName = typeof data?.username === "string" ? data.username : "";
-        const cleanedDbName = normalizeDriverName(dbName);
-        if (cleanedDbName && !isAccountEmail(cleanedDbName, accountEmail)) {
-          setDriverName(cleanedDbName);
-          try {
-            localStorage.setItem(getDriverNameStorageKey(userId), cleanedDbName);
-          } catch {
-            // ignore storage errors in restricted webviews
-          }
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.user?.id, session?.user?.email]);
+    setNowMs(Date.now());
+    const interval = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= nextNameChangeMs) {
+        window.clearInterval(interval);
+      }
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [room, nextNameChangeMs]);
 
   useEffect(() => {
     if (phase !== "playing" || !turnDeadlineMs || disconnected) {
@@ -381,6 +508,138 @@ export function App() {
     } else if (mode === "signup") {
       setStatusMsg("Account created! If email confirmation is off, you can sign in now.");
     }
+  }
+
+  function handleStartEditDriverName() {
+    const currentNow = Date.now();
+    setNowMs(currentNow);
+    if (nextNameChangeMs > currentNow) {
+      const waitLabel = formatCooldownRemaining(nextNameChangeMs - currentNow);
+      setNameFeedback({
+        kind: "error",
+        text: `Driver Name can only be changed once every 24 hours. Available in ${waitLabel}.`,
+      });
+      return;
+    }
+    setDriverName(savedDriverName);
+    setNameFeedback(null);
+    if (statusMsg) setStatusMsg("");
+    setIsEditingName(true);
+    window.setTimeout(() => {
+      driverNameInputRef.current?.focus();
+      driverNameInputRef.current?.select();
+    }, 0);
+  }
+
+  function handleCancelEditDriverName() {
+    setDriverName(savedDriverName);
+    setNameFeedback(null);
+    setIsEditingName(false);
+  }
+
+  // Verify uniqueness + 24h cooldown and save Driver Name persistently via PATCH /api/profile
+  async function persistDriverName(rawName: string, showSuccessNotice: boolean): Promise<string | null> {
+    if (!session?.user || !session?.access_token) return null;
+
+    const cleaned = normalizeDriverName(rawName);
+    if (!cleaned) {
+      setNameFeedback({
+        kind: "error",
+        text:
+          rawName.length > 0
+            ? "Driver Name cannot be only spaces."
+            : "Please enter a Driver Name (1–16 characters).",
+      });
+      return null;
+    }
+
+    if (isAccountEmail(cleaned, session.user.email)) {
+      setNameFeedback({
+        kind: "error",
+        text: "Please choose a Driver Name instead of your email address.",
+      });
+      return null;
+    }
+
+    setIsSavingName(true);
+    setNameFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/profile`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ driverName: cleaned }),
+      });
+      const body = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        if (res.status === 429) {
+          const syncedUnlockMs = parseIsoMs(body?.nextDriverNameChangeAt);
+          if (syncedUnlockMs > 0) {
+            setNextNameChangeMs(syncedUnlockMs);
+            setNowMs(Date.now());
+          }
+          const syncedName = normalizeDriverName(body?.driverName);
+          if (syncedName) {
+            setSavedDriverName(syncedName);
+            setDriverName(syncedName);
+            setIsEditingName(false);
+          }
+        }
+        setNameFeedback({
+          kind: "error",
+          text: body?.error || "Could not save Driver Name.",
+        });
+        return null;
+      }
+
+      const confirmedName = normalizeDriverName(body?.driverName) || cleaned;
+      const unlockMs = parseIsoMs(body?.nextDriverNameChangeAt);
+      setDriverName(confirmedName);
+      setSavedDriverName(confirmedName);
+      setNextNameChangeMs(unlockMs);
+      setNowMs(Date.now());
+      setIsEditingName(false);
+      setGarageProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              driverName: confirmedName,
+              driverNameCustomized: true,
+              driverNameChangedAt: body?.driverNameChangedAt || prev.driverNameChangedAt,
+              nextDriverNameChangeAt: body?.nextDriverNameChangeAt || prev.nextDriverNameChangeAt,
+            }
+          : prev
+      );
+      try {
+        localStorage.setItem(getDriverNameStorageKey(session.user.id), confirmedName);
+      } catch {
+        // ignore storage errors in restricted webviews
+      }
+
+      if (showSuccessNotice) {
+        setNameFeedback({
+          kind: "ok",
+          text: `Saved! "${confirmedName}" is reserved for you (24h cooldown active for next change).`,
+        });
+      }
+      return confirmedName;
+    } catch (err: any) {
+      setNameFeedback({
+        kind: "error",
+        text: `Save failed: ${err?.message || "Network error"}`,
+      });
+      return null;
+    } finally {
+      setIsSavingName(false);
+    }
+  }
+
+  async function handleSaveDriverNameClick() {
+    setStatusMsg("");
+    await persistDriverName(driverName, true);
   }
 
   async function handleNewGame() {
@@ -472,14 +731,26 @@ export function App() {
   async function joinBattle() {
     if (!session?.user || !session?.access_token) return;
 
-    const cleanedDriverName = normalizeDriverName(driverName);
-    if (!cleanedDriverName) {
-      setStatusMsg(
-        driverName.length > 0
-          ? "Driver Name cannot be only spaces."
-          : "Please enter a Driver Name before joining a match."
-      );
+    const cleanedInput = normalizeDriverName(driverName);
+    if (!cleanedInput) {
+      setNameFeedback({
+        kind: "error",
+        text:
+          driverName.length > 0
+            ? "Driver Name cannot be only spaces."
+            : "Please enter and save a unique Driver Name before joining.",
+      });
       return;
+    }
+
+    // Verify uniqueness & persist if not yet saved or if edited before joining
+    let verifiedDriverName = savedDriverName;
+    if (!savedDriverName || cleanedInput !== savedDriverName) {
+      const saved = await persistDriverName(cleanedInput, false);
+      if (!saved) return;
+      verifiedDriverName = saved;
+    } else if (isEditingName) {
+      setIsEditingName(false);
     }
 
     intentionalLeaveRef.current = false;
@@ -488,32 +759,15 @@ export function App() {
     prevIsMyTurnRef.current = false;
     setDisconnected(false);
     setAttackResult(null);
-    setStatusMsg("Ensuring starter vehicle...");
     setBattleLog([]);
     setLogExpanded(false);
 
-    setDriverName(cleanedDriverName);
     try {
-      localStorage.setItem(getDriverNameStorageKey(session.user.id), cleanedDriverName);
-    } catch {
-      // ignore storage errors in restricted webviews
-    }
-
-    try {
-      const { error: rpcError } = await supabase.rpc("ensure_starter_vehicle", {
-        target_player_id: session.user.id,
-      });
-      if (rpcError) {
-        console.warn("ensure_starter_vehicle warning:", rpcError);
-      }
-
       setStatusMsg(`Connecting to ${SERVER_URL}...`);
       const colyseusClient = new Client(SERVER_URL);
       const joinedRoom = await colyseusClient.joinOrCreate("battle_room", {
         accessToken: session.access_token,
-        driverName: cleanedDriverName,
-        loadoutCode,
-        weaponCode,
+        driverName: verifiedDriverName,
         scenario,
       });
 
@@ -595,7 +849,6 @@ export function App() {
         setWinnerUsername(foundWinnerName);
         setPlayers(pList);
 
-        // Clear the previous turn's Hit/Miss badge when a fresh turn begins for this player
         const nowMyTurn = st.phase === "playing" && joinedRoom.sessionId === st.activeSessionId;
         if (nowMyTurn && !prevIsMyTurnRef.current) {
           clearPendingAttackTimer();
@@ -604,7 +857,6 @@ export function App() {
         }
         prevIsMyTurnRef.current = nowMyTurn;
 
-        // Reconcile pending attack against actual HP/armor/tire changes
         const pending = pendingAttackRef.current;
         if (pending) {
           const selfInList = pList.find((p) => p.isSelf);
@@ -733,7 +985,23 @@ export function App() {
       syncAll();
     } catch (err: any) {
       console.error("joinBattle failed:", err);
-      setStatusMsg(`Connection failed: ${err?.message || String(err)}`);
+      const errText = err?.message || String(err);
+      if (/already taken/i.test(errText)) {
+        setNameFeedback({
+          kind: "error",
+          text: "That Driver Name is already taken. Please choose another.",
+        });
+        setStatusMsg("");
+      } else if (/every 24 hours/i.test(errText)) {
+        setNameFeedback({
+          kind: "error",
+          text: errText,
+        });
+        setStatusMsg("");
+        void refreshGarageData(false);
+      } else {
+        setStatusMsg(`Connection failed: ${errText}`);
+      }
     }
   }
 
@@ -874,9 +1142,20 @@ export function App() {
     );
   }
 
-  const trimmedDriverName = driverName.trim();
-  const driverNameIsEmpty = trimmedDriverName.length === 0;
-  const driverNameOnlySpaces = driverName.length > 0 && trimmedDriverName.length === 0;
+  const normalizedInputName = normalizeDriverName(driverName);
+  const driverNameLength = Array.from(driverName).length;
+  const driverNameIsEmpty = normalizedInputName.length === 0;
+  const driverNameOnlySpaces = driverName.length > 0 && normalizedInputName.length === 0;
+  const hasSavedDriverName = savedDriverName !== "";
+  const isNameLocked = hasSavedDriverName && !isEditingName;
+  const isUnchangedFromSaved = hasSavedDriverName && normalizedInputName === savedDriverName;
+
+  const cooldownRemainingMs = hasSavedDriverName ? Math.max(0, nextNameChangeMs - nowMs) : 0;
+  const isNameOnCooldown = cooldownRemainingMs > 0;
+  const cooldownLabel = formatCooldownRemaining(cooldownRemainingMs);
+
+  const creditsBalance = garageProfile?.credits ?? 1000;
+  const winsCount = garageProfile?.wins ?? 0;
 
   const selfPlayer = players.find((p) => p.isSelf);
   const allOpponents = players.filter((p) => !p.isSelf);
@@ -886,10 +1165,10 @@ export function App() {
     !!room && !disconnected && phase === "playing" && room.sessionId === activeSessionId;
   const moveAvailable =
     isMyTurn && !!selfPlayer && !selfPlayer.eliminated && !selfPlayer.hasMoved;
-  const maxWeaponRange = selfPlayer?.maxWeaponRange ?? 3;
+  const maxWeaponRange = selfPlayer?.maxWeaponRange ?? garageVehicle?.maxWeaponRange ?? 3;
+  const activeWeaponCode = selfPlayer?.weaponCode || garageVehicle?.weaponCode || "mg";
   const weaponShortName =
-    WEAPON_SHORT_NAMES[selfPlayer?.weaponCode || weaponCode] ||
-    (selfPlayer?.weaponCode || weaponCode).toUpperCase();
+    WEAPON_SHORT_NAMES[activeWeaponCode] || activeWeaponCode.toUpperCase();
 
   const hasEnemyInRange =
     !!selfPlayer &&
@@ -1047,80 +1326,368 @@ export function App() {
           className="lobby-card"
           style={{ ...cardStyle, padding: 18, display: "flex", flexDirection: "column", gap: 14 }}
         >
-          <div>
-            <h2 style={{ margin: 0, fontSize: 17 }}>Garage — Match Setup</h2>
-            <p style={{ margin: "4px 0 0", fontSize: 12, color: "#8b949e" }}>
-              Choose your driver name, vehicle, weapon, and scenario for a 2–4 player match.
-            </p>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <div>
+              <h2 style={{ margin: 0, fontSize: 17 }}>Garage</h2>
+              <p style={{ margin: "3px 0 0", fontSize: 12, color: "#8b949e" }}>
+                Save your unique Driver Name and enter battle.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <span
+                style={{
+                  ...pillStyle,
+                  backgroundColor: "#3b2e13",
+                  borderColor: "#d29922",
+                  color: "#f2cc60",
+                  fontWeight: 800,
+                }}
+              >
+                {creditsBalance.toLocaleString()} CR
+              </span>
+              <span style={pillStyle}>
+                {winsCount} {winsCount === 1 ? "Win" : "Wins"}
+              </span>
+            </div>
           </div>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
-            <span style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-              <strong>
-                Driver Name <span style={{ color: "#ff7b72" }}>*</span>
-              </strong>
-              <span style={{ fontSize: 11, color: "#8b949e" }}>
-                {driverName.length}/{MAX_DRIVER_NAME_LENGTH}
+          {/* UNIQUE PERSISTENT DRIVER NAME FIELD (LOCKED WITH 24H COOLDOWN AFTER SAVE) */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <strong>
+                  Driver Name <span style={{ color: "#ff7b72" }}>*</span>
+                </strong>
+                {isNameLocked ? (
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      fontSize: 10,
+                      fontWeight: 700,
+                      backgroundColor: "#173b26",
+                      border: "1px solid #2ea043",
+                      color: "#7ee787",
+                    }}
+                  >
+                    ✓ Saved
+                  </span>
+                ) : hasSavedDriverName ? (
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      fontSize: 10,
+                      fontWeight: 700,
+                      backgroundColor: "#132c4e",
+                      border: "1px solid #388bfd",
+                      color: "#79c0ff",
+                    }}
+                  >
+                    Editing
+                  </span>
+                ) : !driverNameIsEmpty ? (
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      fontSize: 10,
+                      fontWeight: 700,
+                      backgroundColor: "#3b2e13",
+                      border: "1px solid #d29922",
+                      color: "#f2cc60",
+                    }}
+                  >
+                    Unsaved
+                  </span>
+                ) : null}
+              </div>
+              {!isNameLocked && (
+                <span style={{ fontSize: 11, color: "#8b949e" }}>
+                  {driverNameLength}/{MAX_DRIVER_NAME_LENGTH}
+                </span>
+              )}
+            </div>
+
+            {isNameLocked ? (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "8px 12px",
+                  borderRadius: 6,
+                  backgroundColor: "#0d1117",
+                  border: "1px solid #30363d",
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  title={savedDriverName}
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 700,
+                    color: "#f0f6fc",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    minWidth: 0,
+                  }}
+                >
+                  {savedDriverName}
+                </span>
+                <button
+                  type="button"
+                  disabled={isNameOnCooldown}
+                  title={
+                    isNameOnCooldown
+                      ? `Driver Name can be changed once every 24 hours (${cooldownLabel} left)`
+                      : "Edit Driver Name"
+                  }
+                  onClick={handleStartEditDriverName}
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: 6,
+                    border: "1px solid #30363d",
+                    backgroundColor: "#21262d",
+                    color: isNameOnCooldown ? "#8b949e" : "#e6edf3",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                    cursor: isNameOnCooldown ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {isNameOnCooldown ? `Edit (${cooldownLabel})` : "Edit"}
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  ref={driverNameInputRef}
+                  type="text"
+                  required
+                  aria-label="Driver Name"
+                  aria-required="true"
+                  aria-invalid={driverNameOnlySpaces || nameFeedback?.kind === "error"}
+                  maxLength={MAX_DRIVER_NAME_LENGTH}
+                  placeholder="Choose a unique driver name"
+                  value={driverName}
+                  onChange={(e) => {
+                    setDriverName(e.target.value);
+                    if (nameFeedback) setNameFeedback(null);
+                    if (statusMsg) setStatusMsg("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && hasSavedDriverName && !isSavingName) {
+                      e.preventDefault();
+                      handleCancelEditDriverName();
+                    } else if (e.key === "Enter" && !driverNameIsEmpty && !isSavingName) {
+                      e.preventDefault();
+                      if (isUnchangedFromSaved) {
+                        handleCancelEditDriverName();
+                      } else {
+                        void handleSaveDriverNameClick();
+                      }
+                    }
+                  }}
+                  style={{
+                    padding: "10px 12px",
+                    flex: 1,
+                    minWidth: 0,
+                    borderColor:
+                      driverNameOnlySpaces || nameFeedback?.kind === "error" ? "#da3633" : undefined,
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={driverNameIsEmpty || isUnchangedFromSaved || isSavingName}
+                  onClick={handleSaveDriverNameClick}
+                  style={{
+                    padding: "10px 11px",
+                    borderRadius: 6,
+                    border: "none",
+                    backgroundColor: "#238636",
+                    color: "#ffffff",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    whiteSpace: "nowrap",
+                    cursor:
+                      driverNameIsEmpty || isUnchangedFromSaved || isSavingName
+                        ? "not-allowed"
+                        : "pointer",
+                  }}
+                >
+                  {isSavingName ? "Saving..." : hasSavedDriverName ? "Save" : "Save Name"}
+                </button>
+                {hasSavedDriverName && (
+                  <button
+                    type="button"
+                    disabled={isSavingName}
+                    onClick={handleCancelEditDriverName}
+                    style={{
+                      padding: "10px 10px",
+                      borderRadius: 6,
+                      border: "1px solid #30363d",
+                      backgroundColor: "#21262d",
+                      color: "#c9d1d9",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      cursor: isSavingName ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            )}
+
+            {nameFeedback ? (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: nameFeedback.kind === "error" ? "#ff7b72" : "#7ee787",
+                }}
+              >
+                {nameFeedback.text}
               </span>
-            </span>
-            <input
-              type="text"
-              required
-              aria-required="true"
-              aria-invalid={driverNameOnlySpaces}
-              maxLength={MAX_DRIVER_NAME_LENGTH}
-              placeholder="Enter your driver name (required)"
-              value={driverName}
-              onChange={(e) => {
-                setDriverName(e.target.value);
-                if (statusMsg) setStatusMsg("");
-              }}
-              style={{
-                padding: "10px 12px",
-                width: "100%",
-                borderColor: driverNameOnlySpaces ? "#da3633" : undefined,
-              }}
-            />
-            {driverNameOnlySpaces ? (
+            ) : isNameLocked && isNameOnCooldown ? (
+              <span style={{ fontSize: 11, color: "#8b949e" }}>
+                24h rename cooldown active — next Driver Name edit available in {cooldownLabel}.
+              </span>
+            ) : isNameLocked ? (
+              <span style={{ fontSize: 11, color: "#8b949e" }}>
+                Reserved on your account across matches and disconnects. Click Edit to rename (24h cooldown per change).
+              </span>
+            ) : driverNameOnlySpaces ? (
               <span style={{ fontSize: 11, color: "#ff7b72", fontWeight: 600 }}>
                 Driver Name cannot be only spaces.
               </span>
             ) : driverNameIsEmpty ? (
               <span style={{ fontSize: 11, color: "#f2cc60" }}>
-                Required before joining. Any characters allowed (up to {MAX_DRIVER_NAME_LENGTH}).
+                Required. Must be unique across all drivers (1–{MAX_DRIVER_NAME_LENGTH} characters).
               </span>
             ) : (
               <span style={{ fontSize: 11, color: "#8b949e" }}>
-                Shown on your vehicle, enemy targets, and battle log. Saved when you join.
+                {isUnchangedFromSaved
+                  ? "Type a new Driver Name or click Cancel to keep your current name."
+                  : "Click Save to verify availability and reserve this Driver Name (locks changes for 24h)."}
               </span>
             )}
-          </label>
+          </div>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
-            <strong>Stock Loadout</strong>
-            <select
-              value={loadoutCode}
-              onChange={(e) => setLoadoutCode(e.target.value)}
-              style={{ padding: "10px 12px" }}
-            >
-              <option value="interceptor">Rust Interceptor (100 HP, 3 Move, HC 3)</option>
-              <option value="bruiser">Scrap Bruiser (130 HP, 2 Move, HC 2, DM 2)</option>
-              <option value="scout">Dust Runner (85 HP, 4 Move, HC 4)</option>
-            </select>
-          </label>
+          {/* OWNED FREE STARTER VEHICLE CARD */}
+          <div
+            style={{
+              backgroundColor: "#0d1117",
+              border: "1px solid #30363d",
+              borderRadius: 8,
+              padding: "10px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 11,
+                    height: 11,
+                    borderRadius: 3,
+                    backgroundColor: garageVehicle?.primaryColor || "#3fb950",
+                    border: "1px solid #8b949e",
+                    flexShrink: 0,
+                  }}
+                />
+                <strong style={{ fontSize: 13 }}>
+                  {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
+                </strong>
+              </div>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: "2px 6px",
+                  borderRadius: 999,
+                  backgroundColor: "#161b22",
+                  border: "1px solid #30363d",
+                  color: "#8b949e",
+                }}
+              >
+                Active Vehicle
+              </span>
+            </div>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
-            <strong>Weapon</strong>
-            <select
-              value={weaponCode}
-              onChange={(e) => setWeaponCode(e.target.value)}
-              style={{ padding: "10px 12px" }}
-            >
-              <option value="mg">Machine Gun (7+ on 2d, 1d, range 3)</option>
-              <option value="autocannon">Autocannon (6+ on 2d, 3d+2, range 4)</option>
-              <option value="rocket">Rocket Launcher (8+ on 2d, 2d+4, range 5)</option>
-            </select>
-          </label>
+            <div style={{ fontSize: 12, color: "#c9d1d9" }}>
+              <span style={{ color: "#7ee787", fontWeight: 700 }}>
+                {garageVehicle?.maxHp ?? 100} HP
+              </span>
+              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+              <span>Move {garageVehicle?.moveRange ?? 3}</span>
+              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+              <span>HC {garageVehicle?.handlingClass ?? 3}</span>
+              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+              <span>Tires {garageVehicle?.tireHp ?? 20}</span>
+            </div>
+
+            <div style={{ fontSize: 11, color: "#c9d1d9" }}>
+              <span style={{ color: "#8b949e" }}>Top Mount 1:</span>{" "}
+              <strong>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</strong>
+              {garageVehicle?.weaponSlot2Label && (
+                <>
+                  {" "}
+                  • <span style={{ color: "#8b949e" }}>Mount 2:</span>{" "}
+                  <strong>{garageVehicle.weaponSlot2Label}</strong>
+                </>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11, color: "#8b949e", marginRight: 2 }}>Armor:</span>
+              <ArmorPill
+                label="F"
+                value={garageVehicle?.frontArmor ?? 15}
+                maxValue={garageVehicle?.frontArmor ?? 15}
+              />
+              <ArmorPill
+                label="B"
+                value={garageVehicle?.backArmor ?? 5}
+                maxValue={garageVehicle?.backArmor ?? 5}
+              />
+              <ArmorPill
+                label="R"
+                value={garageVehicle?.rightArmor ?? 10}
+                maxValue={garageVehicle?.rightArmor ?? 10}
+              />
+              <ArmorPill
+                label="L"
+                value={garageVehicle?.leftArmor ?? 10}
+                maxValue={garageVehicle?.leftArmor ?? 10}
+              />
+              <ArmorPill
+                label="T"
+                value={garageVehicle?.topArmor ?? 5}
+                maxValue={garageVehicle?.topArmor ?? 5}
+              />
+              <ArmorPill
+                label="U"
+                value={garageVehicle?.underArmor ?? 5}
+                maxValue={garageVehicle?.underArmor ?? 5}
+              />
+            </div>
+          </div>
 
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
             <strong>Scenario (2–4 Players)</strong>
@@ -1135,7 +1702,7 @@ export function App() {
           </label>
 
           <button
-            disabled={driverNameIsEmpty}
+            disabled={driverNameIsEmpty || isSavingName}
             onClick={joinBattle}
             style={{
               marginTop: 4,
@@ -1146,7 +1713,7 @@ export function App() {
               color: "#11161d",
               fontSize: 15,
               fontWeight: 800,
-              cursor: driverNameIsEmpty ? "not-allowed" : "pointer",
+              cursor: driverNameIsEmpty || isSavingName ? "not-allowed" : "pointer",
             }}
           >
             Join 2–4 Player Battle Room
@@ -1155,7 +1722,7 @@ export function App() {
           <nav
             aria-label="Site links"
             style={{
-              marginTop: 12,
+              marginTop: 6,
               display: "flex",
               justifyContent: "center",
               gap: 14,

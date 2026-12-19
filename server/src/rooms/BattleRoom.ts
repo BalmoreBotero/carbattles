@@ -25,14 +25,23 @@ const MAX_DRIVER_NAME_LENGTH = 16;
 interface JoinOptions {
   accessToken?: string;
   driverName?: string;
-  loadoutCode?: string;
-  weaponCode?: string;
   scenario?: "ffa" | "capture";
+}
+
+interface VerifiedVehicleLoadout {
+  vehicleId: string;
+  chassisCode: string;
+  weaponCode: string;
+  bonusFrontArmor: number;
+  bonusBackArmor: number;
+  bonusRightArmor: number;
+  bonusLeftArmor: number;
 }
 
 interface VerifiedAuth {
   playerId: string;
   username: string;
+  vehicle: VerifiedVehicleLoadout;
 }
 
 interface ModifierItem {
@@ -53,6 +62,11 @@ function normalizeDriverName(raw?: unknown): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   return Array.from(trimmed).slice(0, MAX_DRIVER_NAME_LENGTH).join("");
+}
+
+function isAccountEmail(value: string, accountEmail?: string | null): boolean {
+  if (!accountEmail) return false;
+  return value.trim().toLowerCase() === accountEmail.trim().toLowerCase();
 }
 
 function shuffleArray<T>(items: T[]): T[] {
@@ -107,47 +121,99 @@ export class BattleRoom extends Room {
   private turnTimer: ReturnType<typeof setTimeout> | null = null;
   private hasMatchLocked = false;
 
-  // Verify the Supabase JWT and strictly require a non-blank Driver Name (never expose email)
+  // Verify Supabase JWT, enforce unique Driver Name + 24h cooldown, and load owned starter/preferred vehicle
   async onAuth(_client: Client, options: JoinOptions = {}): Promise<VerifiedAuth> {
     const token = options?.accessToken;
     if (!token) {
-      throw new Error("Authentication required. Please sign in again.");
+      throw new ServerError(401, "Authentication required. Please sign in again.");
     }
 
     const { data, error } = await supabaseAdmin.auth.getUser(token);
     if (error || !data?.user) {
-      throw new Error("Invalid or expired session. Please sign in again.");
+      throw new ServerError(401, "Invalid or expired session. Please sign in again.");
     }
 
     const requestedName = normalizeDriverName(options?.driverName);
     if (!requestedName) {
-      throw new Error("Driver Name is required and cannot be only spaces.");
+      throw new ServerError(400, "Driver Name is required and cannot be only spaces.");
+    }
+    if (isAccountEmail(requestedName, data.user.email)) {
+      throw new ServerError(400, "Please choose a Driver Name instead of your email address.");
     }
 
-    const { data: profile } = await supabaseAdmin
-      .from("players")
-      .select("username")
-      .eq("id", data.user.id)
-      .maybeSingle();
+    const { data: savedProfileRows, error: saveError } = await supabaseAdmin.rpc(
+      "save_driver_name",
+      {
+        target_player_id: data.user.id,
+        desired_name: requestedName,
+      }
+    );
 
-    const savedName = typeof profile?.username === "string" ? profile.username : "";
-
-    if (requestedName !== savedName) {
-      const { error: updateError } = await supabaseAdmin
-        .from("players")
-        .update({ username: requestedName })
-        .eq("id", data.user.id);
-      if (updateError) {
-        console.warn(
-          `Could not persist driver name for ${data.user.id}:`,
-          updateError.message
+    if (saveError) {
+      if (saveError.code === "23505" || /already taken/i.test(saveError.message || "")) {
+        throw new ServerError(
+          409,
+          "That Driver Name is already taken. Please choose another."
         );
       }
+      if (saveError.code === "P0001" || /every 24 hours/i.test(saveError.message || "")) {
+        throw new ServerError(
+          429,
+          saveError.message || "Driver Name can only be changed once every 24 hours."
+        );
+      }
+      throw new ServerError(400, saveError.message || "Could not verify Driver Name.");
     }
+
+    const savedProfile = Array.isArray(savedProfileRows)
+      ? savedProfileRows[0]
+      : savedProfileRows;
+
+    let vehicleId: string | null = savedProfile?.preferred_vehicle_id || null;
+    if (!vehicleId) {
+      const { data: ensuredId, error: ensureErr } = await supabaseAdmin.rpc(
+        "ensure_starter_vehicle",
+        { target_player_id: data.user.id }
+      );
+      if (ensureErr) {
+        console.error("ensure_starter_vehicle failed in onAuth:", ensureErr);
+      }
+      vehicleId = ensuredId || null;
+    }
+
+    const { data: vehicleRow } = vehicleId
+      ? await supabaseAdmin
+          .from("vehicles")
+          .select(
+            "id, chassis_code, weapon_slot, bonus_front_armor, bonus_back_armor, bonus_right_armor, bonus_left_armor"
+          )
+          .eq("id", vehicleId)
+          .eq("owner_id", data.user.id)
+          .maybeSingle()
+      : { data: null };
+
+    const chassisCode =
+      typeof vehicleRow?.chassis_code === "string" && STOCK_LOADOUTS[vehicleRow.chassis_code]
+        ? vehicleRow.chassis_code
+        : "interceptor";
+    const loadout = STOCK_LOADOUTS[chassisCode] || STOCK_LOADOUTS.interceptor;
+    const weaponCode =
+      typeof vehicleRow?.weapon_slot === "string" && WEAPON_PROFILES[vehicleRow.weapon_slot]
+        ? vehicleRow.weapon_slot
+        : loadout.defaultWeapon;
 
     return {
       playerId: data.user.id,
-      username: requestedName,
+      username: typeof savedProfile?.username === "string" ? savedProfile.username : requestedName,
+      vehicle: {
+        vehicleId: vehicleRow?.id || String(vehicleId || ""),
+        chassisCode: loadout.code,
+        weaponCode,
+        bonusFrontArmor: Math.max(0, Number(vehicleRow?.bonus_front_armor ?? 0)),
+        bonusBackArmor: Math.max(0, Number(vehicleRow?.bonus_back_armor ?? 0)),
+        bonusRightArmor: Math.max(0, Number(vehicleRow?.bonus_right_armor ?? 0)),
+        bonusLeftArmor: Math.max(0, Number(vehicleRow?.bonus_left_armor ?? 0)),
+      },
     };
   }
 
@@ -459,12 +525,20 @@ export class BattleRoom extends Room {
     const verified = auth || (client.auth as VerifiedAuth | undefined);
     const seatIndex = this.state.players.size;
     const spawn = DEFAULT_SPAWNS[seatIndex % DEFAULT_SPAWNS.length];
-    const loadout = STOCK_LOADOUTS[options.loadoutCode || "interceptor"] || STOCK_LOADOUTS.interceptor;
+
+    const vSpec = verified?.vehicle;
+    const loadout =
+      STOCK_LOADOUTS[vSpec?.chassisCode || "interceptor"] || STOCK_LOADOUTS.interceptor;
     const chosenWeapon =
-      options.weaponCode && WEAPON_PROFILES[options.weaponCode]
-        ? options.weaponCode
+      vSpec?.weaponCode && WEAPON_PROFILES[vSpec.weaponCode]
+        ? vSpec.weaponCode
         : loadout.defaultWeapon;
     const weaponProfile = WEAPON_PROFILES[chosenWeapon] || WEAPON_PROFILES.mg;
+
+    const startFrontArmor = loadout.frontArmor + (vSpec?.bonusFrontArmor ?? 0);
+    const startBackArmor = loadout.backArmor + (vSpec?.bonusBackArmor ?? 0);
+    const startRightArmor = loadout.rightArmor + (vSpec?.bonusRightArmor ?? 0);
+    const startLeftArmor = loadout.leftArmor + (vSpec?.bonusLeftArmor ?? 0);
 
     const car = new CarPlayer();
     car.sessionId = client.sessionId;
@@ -492,17 +566,17 @@ export class BattleRoom extends Room {
     car.baseMoveRange = loadout.moveRange;
     car.attackPower = loadout.attackPower;
 
-    car.frontArmor = loadout.frontArmor;
-    car.backArmor = loadout.backArmor;
-    car.rightArmor = loadout.rightArmor;
-    car.leftArmor = loadout.leftArmor;
+    car.frontArmor = startFrontArmor;
+    car.backArmor = startBackArmor;
+    car.rightArmor = startRightArmor;
+    car.leftArmor = startLeftArmor;
     car.topArmor = loadout.topArmor;
     car.underArmor = loadout.underArmor;
 
-    car.maxFrontArmor = loadout.frontArmor;
-    car.maxBackArmor = loadout.backArmor;
-    car.maxRightArmor = loadout.rightArmor;
-    car.maxLeftArmor = loadout.leftArmor;
+    car.maxFrontArmor = startFrontArmor;
+    car.maxBackArmor = startBackArmor;
+    car.maxRightArmor = startRightArmor;
+    car.maxLeftArmor = startLeftArmor;
     car.maxTopArmor = loadout.topArmor;
     car.maxUnderArmor = loadout.underArmor;
 
@@ -659,10 +733,10 @@ export class BattleRoom extends Room {
     const midY = Math.floor(gridH / 2);
 
     const quadrants: MapQuadrant[] = [
-      { xMin: 0, xMax: midX - 1, yMin: 0, yMax: midY - 1 },         // Top-Left (NW)
-      { xMin: midX, xMax: gridW - 1, yMin: 0, yMax: midY - 1 },     // Top-Right (NE)
-      { xMin: 0, xMax: midX - 1, yMin: midY, yMax: gridH - 1 },     // Bottom-Left (SW)
-      { xMin: midX, xMax: gridW - 1, yMin: midY, yMax: gridH - 1 }, // Bottom-Right (SE)
+      { xMin: 0, xMax: midX - 1, yMin: 0, yMax: midY - 1 },
+      { xMin: midX, xMax: gridW - 1, yMin: 0, yMax: midY - 1 },
+      { xMin: 0, xMax: midX - 1, yMin: midY, yMax: gridH - 1 },
+      { xMin: midX, xMax: gridW - 1, yMin: midY, yMax: gridH - 1 },
     ];
 
     const blocked = new Set<string>();
@@ -681,7 +755,7 @@ export class BattleRoom extends Room {
     };
 
     for (const kind of hazardKinds) {
-      const targetCount = Math.floor(Math.random() * 4); // 0, 1, 2, or 3
+      const targetCount = Math.floor(Math.random() * 4);
       const chosenQuadrants = shuffleArray(quadrants).slice(0, targetCount);
 
       for (const quad of chosenQuadrants) {
