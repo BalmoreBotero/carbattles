@@ -4,6 +4,7 @@ import { getWinBadge } from "../lib/winBadge";
 export interface PendingMatchItem {
   roomId: string;
   phase: "waiting" | "playing";
+  isLocked?: boolean;
   scenario: string;
   turnNumber: number;
   playerCount: number;
@@ -173,7 +174,7 @@ export function PendingMatchesBrowser({
                         color: "#79c0ff",
                       }}
                     >
-                      Waiting
+                      Open
                     </span>
                     <span style={{ fontSize: 10, color: "#c9d1d9", fontWeight: 600 }}>
                       {m.scenario === "capture" ? "Zone" : "FFA"}
