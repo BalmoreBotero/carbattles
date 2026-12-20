@@ -9,6 +9,7 @@ import {
   type ArenaObstacleView,
   type ArenaHazardView,
 } from "./components/BattleCanvas";
+import { VehiclePreview } from "./components/VehiclePreview";
 import { SpectatorView } from "./components/SpectatorView";
 import {
   PendingMatchesBrowser,
@@ -55,6 +56,12 @@ interface GarageVehicleView {
   maxWeaponRange: number;
   weaponSlot2: string | null;
   weaponSlot2Label: string | null;
+  roofColors?: [string, string, string];
+  hoodColors?: [string, string, string];
+  bonusFrontArmor?: number;
+  bonusBackArmor?: number;
+  bonusLeftArmor?: number;
+  bonusRightArmor?: number;
   primaryColor: string;
   trimColor: string;
   hoodGraphic: string;
@@ -294,6 +301,7 @@ export function App() {
   const [garageProfile, setGarageProfile] = useState<GarageProfileView | null>(null);
   const [garageVehicle, setGarageVehicle] = useState<GarageVehicleView | null>(null);
   const [garageLoading, setGarageLoading] = useState<boolean>(false);
+  const [inspectedPlayer, setInspectedPlayer] = useState<ArenaPlayerView | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [battleLog, setBattleLog] = useState<string[]>([]);
   const [logExpanded, setLogExpanded] = useState<boolean>(false);
@@ -488,6 +496,7 @@ export function App() {
     pendingAttackRef.current = null;
     prevIsMyTurnRef.current = false;
     phaseRef.current = "idle";
+    setInspectedPlayer(null);
     setRoom(null);
     setActiveRoomId("");
     setPhase("idle");
@@ -1471,7 +1480,7 @@ export function App() {
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: "space-between",
+                  justifyContent: "between",
                   gap: 8,
                   padding: "8px 12px",
                   borderRadius: 6,
@@ -1602,30 +1611,47 @@ export function App() {
               borderRadius: 8,
               padding: "10px 12px",
               display: "flex",
-              flexDirection: "column",
-              gap: 6,
+              alignItems: "center",
+              gap: 12,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <strong style={{ fontSize: 13 }}>
-                {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
-              </strong>
-              <span style={{ fontSize: 10, color: "#8b949e" }}>Active Vehicle</span>
-            </div>
-            <div style={{ fontSize: 12, color: "#c9d1d9" }}>
-              <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
-              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-              <span>Move {garageVehicle?.moveRange ?? 3}</span>
-              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-              <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
-            </div>
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-              <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
-              <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
-              <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
-              <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
-              <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
-              <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
+            <VehiclePreview
+              size={76}
+              spec={{
+                chassisCode: garageVehicle?.chassisCode || "interceptor",
+                facing: "E",
+                roofColors: garageVehicle?.roofColors,
+                hoodColors: garageVehicle?.hoodColors,
+                weaponCode: garageVehicle?.weaponCode || "mg",
+                weaponSlot2: garageVehicle?.weaponSlot2 || "",
+                bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
+                bonusBackArmor: garageVehicle?.bonusBackArmor ?? 0,
+                bonusLeftArmor: garageVehicle?.bonusLeftArmor ?? 0,
+                bonusRightArmor: garageVehicle?.bonusRightArmor ?? 0,
+              }}
+            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 13 }}>
+                  {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
+                </strong>
+                <span style={{ fontSize: 10, color: "#8b949e" }}>Active Vehicle</span>
+              </div>
+              <div style={{ fontSize: 12, color: "#c9d1d9" }}>
+                <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
+                <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+                <span>Move {garageVehicle?.moveRange ?? 3}</span>
+                <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+                <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
+              </div>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
+                <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
+                <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
+                <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
+                <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
+                <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
+              </div>
             </div>
           </div>
 
@@ -1807,8 +1833,50 @@ export function App() {
                 onTileClick={(x, y) => {
                   if (!disconnected) room.send("move", { x, y });
                 }}
+                onInspectPlayer={(p) => setInspectedPlayer(p)}
               />
             </div>
+
+            {inspectedPlayer && (
+              <div
+                style={{
+                  ...cardStyle,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  <VehiclePreview size={68} spec={inspectedPlayer} />
+                  <div style={{ fontSize: 12, minWidth: 0 }}>
+                    <strong>{inspectedPlayer.username}</strong> [{inspectedPlayer.facing || "E"}]
+                    <div style={{ color: "#8b949e", fontSize: 11 }}>
+                      {inspectedPlayer.loadoutCode || "interceptor"} • Wpn: {(inspectedPlayer.weaponCode || "mg").toUpperCase()}
+                      {inspectedPlayer.weaponSlot2 ? ` + ${inspectedPlayer.weaponSlot2.toUpperCase()}` : ""}
+                    </div>
+                    <div style={{ color: "#c9d1d9", fontSize: 11 }}>
+                      HP {inspectedPlayer.hp}/{inspectedPlayer.maxHp} • Armor F:{inspectedPlayer.frontArmor} B:{inspectedPlayer.backArmor} L:{inspectedPlayer.leftArmor} R:{inspectedPlayer.rightArmor}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedPlayer(null)}
+                  style={{
+                    padding: "4px 8px",
+                    borderRadius: 6,
+                    border: "1px solid #30363d",
+                    backgroundColor: "#21262d",
+                    color: "#c9d1d9",
+                    fontSize: 11,
+                    cursor: "pointer",
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+            )}
 
             <div className="battle-controls-area">
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 4 }}>
