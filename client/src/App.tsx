@@ -10,6 +10,10 @@ import {
   type ArenaHazardView,
 } from "./components/BattleCanvas";
 import { SpectatorView } from "./components/SpectatorView";
+import {
+  PendingMatchesBrowser,
+  type PendingMatchItem,
+} from "./components/PendingMatchesBrowser";
 import { getWinBadge } from "./lib/winBadge";
 
 const SERVER_URL =
@@ -17,9 +21,7 @@ const SERVER_URL =
 const API_BASE_URL = SERVER_URL.replace(/^ws:/i, "http:")
   .replace(/^wss:/i, "https:")
   .replace(/\/+$/, "");
-
 const MAX_DRIVER_NAME_LENGTH = 16;
-
 const WEAPON_SHORT_NAMES: Record<string, string> = {
   mg: "MG",
   autocannon: "AC",
@@ -102,6 +104,11 @@ function getIsSpectateFromUrl(): boolean {
   return new URLSearchParams(window.location.search).get("view") === "spectate";
 }
 
+function getInviteRoomIdFromUrl(): string {
+  if (typeof window === "undefined") return "";
+  return (new URLSearchParams(window.location.search).get("invite") || "").trim();
+}
+
 function normalizeDriverName(raw?: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -152,18 +159,15 @@ function parseAttackLog(message: string): {
   if (/timed out|dropped|left the match|match is over|first action/i.test(message)) {
     return { verdict: null, damage: null };
   }
-
   if (/\|\s*Target\s+\(MISS\)\s*$/i.test(message)) {
     return { verdict: "miss", damage: null };
   }
-
   const hitEndMatch = message.match(
     /\|\s*Target\s+\(HIT\s+[A-Z]+\)\s*->\s*(\d+)\s*HP\b/i
   );
   if (hitEndMatch) {
     return { verdict: "hit", damage: Number(hitEndMatch[1]) };
   }
-
   return { verdict: null, damage: null };
 }
 
@@ -268,10 +272,15 @@ const pillStyle: React.CSSProperties = {
 
 export function App() {
   const [isSpectating, setIsSpectating] = useState<boolean>(getIsSpectateFromUrl);
+  const [inviteRoomId, setInviteRoomId] = useState<string>(getInviteRoomIdFromUrl);
+  const [pendingMatches, setPendingMatches] = useState<PendingMatchItem[]>([]);
+  const [pendingLoading, setPendingLoading] = useState<boolean>(false);
+  const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string>("");
+
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-
   const [driverName, setDriverName] = useState("");
   const [savedDriverName, setSavedDriverName] = useState("");
   const [nextNameChangeMs, setNextNameChangeMs] = useState<number>(0);
@@ -282,11 +291,9 @@ export function App() {
     kind: "ok" | "error";
     text: string;
   } | null>(null);
-
   const [garageProfile, setGarageProfile] = useState<GarageProfileView | null>(null);
   const [garageVehicle, setGarageVehicle] = useState<GarageVehicleView | null>(null);
   const [garageLoading, setGarageLoading] = useState<boolean>(false);
-
   const [statusMsg, setStatusMsg] = useState("");
   const [battleLog, setBattleLog] = useState<string[]>([]);
   const [logExpanded, setLogExpanded] = useState<boolean>(false);
@@ -313,6 +320,7 @@ export function App() {
   const prevIsMyTurnRef = useRef<boolean>(false);
   const pendingAttackRef = useRef<PendingAttackState | null>(null);
   const attackTimerRef = useRef<number | null>(null);
+  const lobbyFeedRoomRef = useRef<Room<any> | null>(null);
 
   sessionRef.current = session;
 
@@ -322,8 +330,31 @@ export function App() {
   }
 
   function closeSpectatorView() {
-    window.history.pushState({}, "", window.location.pathname);
+    const query = inviteRoomId ? `?invite=${encodeURIComponent(inviteRoomId)}` : "";
+    window.history.pushState({}, "", `${window.location.pathname}${query}`);
     setIsSpectating(false);
+  }
+
+  function clearInviteRoomId() {
+    setInviteRoomId("");
+    window.history.replaceState({}, "", window.location.pathname);
+  }
+
+  function buildInviteUrl(roomId: string): string {
+    return `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(roomId)}`;
+  }
+
+  async function handleCopyInvite(roomId: string) {
+    const url = buildInviteUrl(roomId);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedRoomId(roomId);
+      window.setTimeout(() => {
+        setCopiedRoomId((prev) => (prev === roomId ? null : prev));
+      }, 2000);
+    } catch {
+      setStatusMsg(`Invite link: ${url}`);
+    }
   }
 
   function clearPendingAttackTimer() {
@@ -333,13 +364,65 @@ export function App() {
     }
   }
 
+  const refreshPendingMatches = useCallback(async () => {
+    if (!sessionRef.current || room || isSpectating) return;
+    setPendingLoading(true);
+    try {
+      if (lobbyFeedRoomRef.current) {
+        lobbyFeedRoomRef.current.send("get_pending_matches");
+      } else {
+        const client = new Client(SERVER_URL);
+        const feedRoom = await client.joinOrCreate("spectator_room");
+        if (lobbyFeedRoomRef.current) {
+          void feedRoom.leave();
+          return;
+        }
+        lobbyFeedRoomRef.current = feedRoom;
+        feedRoom.onMessage(
+          "pending_matches_list",
+          (payload: { matches?: PendingMatchItem[] }) => {
+            setPendingMatches(Array.isArray(payload?.matches) ? payload.matches : []);
+            setPendingLoading(false);
+          }
+        );
+        feedRoom.send("get_pending_matches");
+      }
+    } catch {
+      setPendingLoading(false);
+    }
+  }, [room, isSpectating]);
+
+  useEffect(() => {
+    if (!session || room || isSpectating) {
+      if (lobbyFeedRoomRef.current) {
+        try {
+          void lobbyFeedRoomRef.current.leave();
+        } catch {
+          // ignore
+        }
+        lobbyFeedRoomRef.current = null;
+      }
+      return;
+    }
+    void refreshPendingMatches();
+    return () => {
+      if (lobbyFeedRoomRef.current) {
+        try {
+          void lobbyFeedRoomRef.current.leave();
+        } catch {
+          // ignore
+        }
+        lobbyFeedRoomRef.current = null;
+      }
+    };
+  }, [session, room, isSpectating, refreshPendingMatches]);
+
   const refreshGarageData = useCallback(async (preserveTypedInput: boolean) => {
     const activeSession = sessionRef.current;
     const userId = activeSession?.user?.id;
     const accountEmail = activeSession?.user?.email;
     const token = activeSession?.access_token;
     if (!userId || !token) return;
-
     setGarageLoading(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/garage`, {
@@ -352,21 +435,17 @@ export function App() {
         console.warn("GET /api/garage warning:", body?.error);
         return;
       }
-
       const prof: GarageProfileView | null = body?.profile || null;
       const veh: GarageVehicleView | null = body?.vehicle || null;
       if (prof) setGarageProfile(prof);
       if (veh) setGarageVehicle(veh);
-
       const unlockMs = parseIsoMs(prof?.nextDriverNameChangeAt);
       setNextNameChangeMs(unlockMs);
       setNowMs(Date.now());
-
       const dbSavedName =
         prof?.driverNameCustomized && typeof prof.driverName === "string"
           ? normalizeDriverName(prof.driverName)
           : "";
-
       if (dbSavedName && !isAccountEmail(dbSavedName, accountEmail)) {
         setSavedDriverName(dbSavedName);
         if (!preserveTypedInput || unlockMs > Date.now()) {
@@ -378,7 +457,7 @@ export function App() {
         try {
           localStorage.setItem(getDriverNameStorageKey(userId), dbSavedName);
         } catch {
-          // ignore storage errors in restricted webviews
+          // ignore
         }
       } else {
         setSavedDriverName("");
@@ -410,6 +489,7 @@ export function App() {
     prevIsMyTurnRef.current = false;
     phaseRef.current = "idle";
     setRoom(null);
+    setActiveRoomId("");
     setPhase("idle");
     setDisconnected(false);
     setActiveScenario("ffa");
@@ -437,7 +517,7 @@ export function App() {
         activeRoom.removeAllListeners();
         await activeRoom.leave();
       } catch {
-        // ignore errors when leaving an already-closed room
+        // ignore
       }
     }
     resetMatchState();
@@ -449,6 +529,7 @@ export function App() {
   useEffect(() => {
     const handlePopState = () => {
       setIsSpectating(getIsSpectateFromUrl());
+      setInviteRoomId(getInviteRoomIdFromUrl());
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -551,7 +632,6 @@ export function App() {
 
   async function persistDriverName(rawName: string, showSuccessNotice: boolean): Promise<string | null> {
     if (!session?.user || !session?.access_token) return null;
-
     const cleaned = normalizeDriverName(rawName);
     if (!cleaned) {
       setNameFeedback({
@@ -563,7 +643,6 @@ export function App() {
       });
       return null;
     }
-
     if (isAccountEmail(cleaned, session.user.email)) {
       setNameFeedback({
         kind: "error",
@@ -571,7 +650,6 @@ export function App() {
       });
       return null;
     }
-
     setIsSavingName(true);
     setNameFeedback(null);
     try {
@@ -584,7 +662,6 @@ export function App() {
         body: JSON.stringify({ driverName: cleaned }),
       });
       const body = await res.json().catch(() => ({}));
-
       if (!res.ok) {
         if (res.status === 429) {
           const syncedUnlockMs = parseIsoMs(body?.nextDriverNameChangeAt);
@@ -605,7 +682,6 @@ export function App() {
         });
         return null;
       }
-
       const confirmedName = normalizeDriverName(body?.driverName) || cleaned;
       const unlockMs = parseIsoMs(body?.nextDriverNameChangeAt);
       setDriverName(confirmedName);
@@ -627,9 +703,8 @@ export function App() {
       try {
         localStorage.setItem(getDriverNameStorageKey(session.user.id), confirmedName);
       } catch {
-        // ignore storage errors in restricted webviews
+        // ignore
       }
-
       if (showSuccessNotice) {
         setNameFeedback({
           kind: "ok",
@@ -681,7 +756,6 @@ export function App() {
       "Permanently delete your Car Battles account and all saved vehicles? This cannot be undone."
     );
     if (!confirmed) return;
-
     setStatusMsg("Deleting account...");
     try {
       const res = await fetch(`${API_BASE_URL}/api/account`, {
@@ -699,7 +773,7 @@ export function App() {
         try {
           localStorage.removeItem(getDriverNameStorageKey(session.user.id));
         } catch {
-          // ignore storage errors
+          // ignore
         }
       }
       await leaveRoomSafely();
@@ -717,7 +791,6 @@ export function App() {
     }
     const shooter = players.find((p) => p.isSelf);
     if (!shooter || shooter.eliminated || shooter.hasAttacked) return;
-
     clearPendingAttackTimer();
     pendingAttackRef.current = {
       targetSessionId: enemy.sessionId,
@@ -739,9 +812,8 @@ export function App() {
     room.send("attack", { targetSessionId: enemy.sessionId });
   }
 
-  async function joinBattle() {
+  async function joinBattle(targetRoomId?: string) {
     if (!session?.user || !session?.access_token) return;
-
     const cleanedInput = normalizeDriverName(driverName);
     if (!cleanedInput) {
       setNameFeedback({
@@ -753,7 +825,6 @@ export function App() {
       });
       return;
     }
-
     let verifiedDriverName = savedDriverName;
     if (!savedDriverName || cleanedInput !== savedDriverName) {
       const saved = await persistDriverName(cleanedInput, false);
@@ -761,6 +832,17 @@ export function App() {
       verifiedDriverName = saved;
     } else if (isEditingName) {
       setIsEditingName(false);
+    }
+
+    const desiredRoomId = (targetRoomId || inviteRoomId || "").trim();
+
+    if (lobbyFeedRoomRef.current) {
+      try {
+        await lobbyFeedRoomRef.current.leave();
+      } catch {
+        // ignore
+      }
+      lobbyFeedRoomRef.current = null;
     }
 
     intentionalLeaveRef.current = false;
@@ -773,16 +855,28 @@ export function App() {
     setLogExpanded(false);
 
     try {
-      setStatusMsg(`Connecting to ${SERVER_URL}...`);
+      setStatusMsg(
+        desiredRoomId
+          ? `Joining invited match ${desiredRoomId}...`
+          : `Connecting to ${SERVER_URL}...`
+      );
       const colyseusClient = new Client(SERVER_URL);
-      const joinedRoom = await colyseusClient.joinOrCreate("battle_room", {
+      const joinPayload = {
         accessToken: session.access_token,
         driverName: verifiedDriverName,
         scenario,
-      });
+      };
+      const joinedRoom = desiredRoomId
+        ? await colyseusClient.joinById(desiredRoomId, joinPayload)
+        : await colyseusClient.joinOrCreate("battle_room", joinPayload);
 
       setRoom(joinedRoom);
+      setActiveRoomId(joinedRoom.roomId);
       setStatusMsg(`Joined room (${joinedRoom.roomId}). Waiting for at least 2 human players...`);
+
+      joinedRoom.onMessage("room_meta", (meta: { roomId?: string }) => {
+        if (meta?.roomId) setActiveRoomId(meta.roomId);
+      });
 
       const syncAll = () => {
         const st: any = joinedRoom.state;
@@ -794,15 +888,12 @@ export function App() {
         setTurnDeadlineMs(st.turnDeadlineMs ?? 0);
         setActiveSessionId(st.activeSessionId);
         setWinnerSessionId(st.winnerSessionId);
-
         const obsList: ArenaObstacleView[] = [];
         st.obstacles?.forEach((o: any) => obsList.push({ x: o.x, y: o.y }));
         setObstacles(obsList);
-
         const hazList: ArenaHazardView[] = [];
         st.hazards?.forEach((h: any) => hazList.push({ x: h.x, y: h.y, kind: h.kind }));
         setHazards(hazList);
-
         const pList: ArenaPlayerView[] = [];
         let foundWinnerName = st.winnerUsername || "";
         let playerIdx = 0;
@@ -855,7 +946,6 @@ export function App() {
           });
           playerIdx += 1;
         });
-
         setWinnerUsername(foundWinnerName);
         setPlayers(pList);
 
@@ -871,25 +961,17 @@ export function App() {
         if (pending) {
           const selfInList = pList.find((p) => p.isSelf);
           const targetInList = pList.find((p) => p.sessionId === pending.targetSessionId);
-
           if (targetInList) {
             const hpLoss = Math.max(0, pending.prevHp - targetInList.hp);
             const armorLoss = Math.max(0, pending.prevArmorTotal - getTotalArmor(targetInList));
             const tireLoss = Math.max(0, pending.prevTireHp - targetInList.tireHp);
-
             if (hpLoss > 0 || armorLoss > 0 || tireLoss > 0 || targetInList.eliminated) {
               pending.sawDamage = true;
               const stateDmg = hpLoss > 0 ? hpLoss : armorLoss > 0 ? armorLoss : tireLoss;
-              if (stateDmg > 0) {
-                pending.damageAmount = stateDmg;
-              }
+              if (stateDmg > 0) pending.damageAmount = stateDmg;
             }
           }
-
-          if (selfInList?.hasAttacked) {
-            pending.hasStateUpdate = true;
-          }
-
+          if (selfInList?.hasAttacked) pending.hasStateUpdate = true;
           if (pending.logVerdict === "hit" || pending.sawDamage) {
             setAttackResult({
               targetSessionId: pending.targetSessionId,
@@ -913,19 +995,11 @@ export function App() {
             attackTimerRef.current = window.setTimeout(() => {
               const current = pendingAttackRef.current;
               if (!current || current.targetSessionId !== targetId) return;
-              if (current.sawDamage || current.logVerdict === "hit") {
-                setAttackResult({
-                  targetSessionId: current.targetSessionId,
-                  outcome: "hit",
-                  damage: current.logDamage ?? current.damageAmount,
-                });
-              } else {
-                setAttackResult({
-                  targetSessionId: current.targetSessionId,
-                  outcome: "miss",
-                  damage: null,
-                });
-              }
+              setAttackResult({
+                targetSessionId: current.targetSessionId,
+                outcome: current.sawDamage || current.logVerdict === "hit" ? "hit" : "miss",
+                damage: current.logDamage ?? current.damageAmount,
+              });
               pendingAttackRef.current = null;
               attackTimerRef.current = null;
             }, 450);
@@ -934,7 +1008,6 @@ export function App() {
       };
 
       joinedRoom.onStateChange(syncAll);
-
       joinedRoom.onMessage("error_msg", (err: { message: string }) => {
         if (pendingAttackRef.current) {
           clearPendingAttackTimer();
@@ -943,21 +1016,14 @@ export function App() {
         }
         setStatusMsg(err.message);
       });
-
       joinedRoom.onMessage("battle_log", (entry: { message: string }) => {
         setStatusMsg("");
         setBattleLog((prev) => [entry.message, ...prev].slice(0, 30));
-
         const pending = pendingAttackRef.current;
         if (pending && Date.now() - pending.startedAt < 10000) {
           const parsed = parseAttackLog(entry.message);
-          if (parsed.damage !== null) {
-            pending.logDamage = parsed.damage;
-          }
-          if (parsed.verdict !== null) {
-            pending.logVerdict = parsed.verdict;
-          }
-
+          if (parsed.damage !== null) pending.logDamage = parsed.damage;
+          if (parsed.verdict !== null) pending.logVerdict = parsed.verdict;
           if (pending.logVerdict === "hit" || pending.sawDamage) {
             setAttackResult({
               targetSessionId: pending.targetSessionId,
@@ -979,7 +1045,6 @@ export function App() {
           }
         }
       });
-
       joinedRoom.onLeave(() => {
         if (intentionalLeaveRef.current) return;
         clearPendingAttackTimer();
@@ -991,22 +1056,22 @@ export function App() {
           );
         }
       });
-
       syncAll();
     } catch (err: any) {
       console.error("joinBattle failed:", err);
       const errText = err?.message || String(err);
-      if (/already taken/i.test(errText)) {
+      if (desiredRoomId) {
+        setStatusMsg(
+          `Invite ${desiredRoomId} unavailable (${errText}). You can host a new match below.`
+        );
+      } else if (/already taken/i.test(errText)) {
         setNameFeedback({
           kind: "error",
           text: "That Driver Name is already taken. Please choose another.",
         });
         setStatusMsg("");
       } else if (/every 24 hours/i.test(errText)) {
-        setNameFeedback({
-          kind: "error",
-          text: errText,
-        });
+        setNameFeedback({ kind: "error", text: errText });
         setStatusMsg("");
         void refreshGarageData(false);
       } else {
@@ -1039,7 +1104,9 @@ export function App() {
           <div style={{ marginBottom: 18 }}>
             <h2 style={{ margin: 0, fontSize: 22 }}>Car Battles</h2>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#8b949e" }}>
-              Turn-Based PvP Arena — Sign in to enter the garage
+              {inviteRoomId
+                ? `Sign in to join invited room ${inviteRoomId}`
+                : "Turn-Based PvP Arena — Sign in to enter the garage"}
             </p>
           </div>
           <label style={{ display: "block", fontSize: 12, color: "#8b949e", marginBottom: 4 }}>
@@ -1092,7 +1159,6 @@ export function App() {
               Sign Up
             </button>
           </div>
-
           <div
             style={{
               marginTop: 18,
@@ -1117,29 +1183,6 @@ export function App() {
               Watch Live Matches (No Sign-In Required) →
             </a>
           </div>
-
-          <nav
-            aria-label="Site links"
-            style={{
-              marginTop: 12,
-              display: "flex",
-              justifyContent: "center",
-              gap: 14,
-              fontSize: 12,
-              color: "#8b949e",
-            }}
-          >
-            <a href="/about/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              About
-            </a>
-            <a href="/privacy/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              Privacy
-            </a>
-            <a href="/support/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              Support
-            </a>
-          </nav>
-
           {statusMsg && (
             <p style={{ marginTop: 14, marginBottom: 0, fontSize: 13, color: "#ff7b72" }}>
               {statusMsg}
@@ -1157,14 +1200,11 @@ export function App() {
   const hasSavedDriverName = savedDriverName !== "";
   const isNameLocked = hasSavedDriverName && !isEditingName;
   const isUnchangedFromSaved = hasSavedDriverName && normalizedInputName === savedDriverName;
-
   const cooldownRemainingMs = hasSavedDriverName ? Math.max(0, nextNameChangeMs - nowMs) : 0;
   const isNameOnCooldown = cooldownRemainingMs > 0;
   const cooldownLabel = formatCooldownRemaining(cooldownRemainingMs);
-
   const creditsBalance = garageProfile?.credits ?? 1000;
   const winsCount = garageProfile?.wins ?? 0;
-
   const selfPlayer = players.find((p) => p.isSelf);
   const allOpponents = players.filter((p) => !p.isSelf);
   const activeEnemies = allOpponents.filter((p) => !p.eliminated);
@@ -1177,7 +1217,6 @@ export function App() {
   const activeWeaponCode = selfPlayer?.weaponCode || garageVehicle?.weaponCode || "mg";
   const weaponShortName =
     WEAPON_SHORT_NAMES[activeWeaponCode] || activeWeaponCode.toUpperCase();
-
   const hasEnemyInRange =
     !!selfPlayer &&
     !selfPlayer.eliminated &&
@@ -1212,12 +1251,10 @@ export function App() {
     else if (selfPlayer.lastTerrain === "boost") previewMods.push({ label: "boost", value: 1 });
   }
   const totalModValue = previewMods.reduce((sum, m) => sum + m.value, 0);
-
   const displayWinner =
     winnerUsername ||
     players.find((p) => p.sessionId === winnerSessionId)?.username ||
     "Driver";
-
   const tireColor = selfPlayer
     ? getConditionColor(selfPlayer.tireHp, selfPlayer.maxTireHp)
     : getConditionColor(20, 20);
@@ -1233,7 +1270,6 @@ export function App() {
       : isMiss
         ? "✗ MISS"
         : "...";
-
     return (
       <span
         style={{
@@ -1274,6 +1310,25 @@ export function App() {
           {!room && <span style={{ fontSize: 10, color: "#8b949e" }}>PvP</span>}
         </div>
         <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+          {room && activeRoomId && (
+            <button
+              type="button"
+              onClick={() => void handleCopyInvite(activeRoomId)}
+              style={{
+                padding: "4px 6px",
+                borderRadius: 6,
+                border: "1px solid #388bfd",
+                backgroundColor: "#132c4e",
+                color: "#79c0ff",
+                fontSize: 10,
+                fontWeight: 700,
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+              }}
+            >
+              {copiedRoomId === activeRoomId ? "✓ Copied" : "Invite Link"}
+            </button>
+          )}
           {room && (
             <button
               onClick={handleLeaveMatch}
@@ -1344,7 +1399,7 @@ export function App() {
             <div>
               <h2 style={{ margin: 0, fontSize: 17 }}>Garage</h2>
               <p style={{ margin: "3px 0 0", fontSize: 12, color: "#8b949e" }}>
-                Save your unique Driver Name and enter battle.
+                Save your unique Driver Name, browse open lobbies, or host a match.
               </p>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1385,34 +1440,6 @@ export function App() {
                   >
                     ✓ Saved
                   </span>
-                ) : hasSavedDriverName ? (
-                  <span
-                    style={{
-                      padding: "1px 6px",
-                      borderRadius: 999,
-                      fontSize: 10,
-                      fontWeight: 700,
-                      backgroundColor: "#132c4e",
-                      border: "1px solid #388bfd",
-                      color: "#79c0ff",
-                    }}
-                  >
-                    Editing
-                  </span>
-                ) : !driverNameIsEmpty ? (
-                  <span
-                    style={{
-                      padding: "1px 6px",
-                      borderRadius: 999,
-                      fontSize: 10,
-                      fontWeight: 700,
-                      backgroundColor: "#3b2e13",
-                      border: "1px solid #d29922",
-                      color: "#f2cc60",
-                    }}
-                  >
-                    Unsaved
-                  </span>
                 ) : null}
               </div>
               {!isNameLocked && (
@@ -1421,7 +1448,6 @@ export function App() {
                 </span>
               )}
             </div>
-
             {isNameLocked ? (
               <div
                 style={{
@@ -1437,7 +1463,6 @@ export function App() {
                 }}
               >
                 <span
-                  title={savedDriverName}
                   style={{
                     fontSize: 14,
                     fontWeight: 700,
@@ -1454,11 +1479,6 @@ export function App() {
                 <button
                   type="button"
                   disabled={isNameOnCooldown}
-                  title={
-                    isNameOnCooldown
-                      ? `Driver Name can be changed once every 24 hours (${cooldownLabel} left)`
-                      : "Edit Driver Name"
-                  }
                   onClick={handleStartEditDriverName}
                   style={{
                     padding: "6px 10px",
@@ -1468,8 +1488,6 @@ export function App() {
                     color: isNameOnCooldown ? "#8b949e" : "#e6edf3",
                     fontSize: 11,
                     fontWeight: 600,
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
                     cursor: isNameOnCooldown ? "not-allowed" : "pointer",
                   }}
                 >
@@ -1483,8 +1501,6 @@ export function App() {
                   type="text"
                   required
                   aria-label="Driver Name"
-                  aria-required="true"
-                  aria-invalid={driverNameOnlySpaces || nameFeedback?.kind === "error"}
                   maxLength={MAX_DRIVER_NAME_LENGTH}
                   placeholder="Choose a unique driver name"
                   value={driverName}
@@ -1499,11 +1515,7 @@ export function App() {
                       handleCancelEditDriverName();
                     } else if (e.key === "Enter" && !driverNameIsEmpty && !isSavingName) {
                       e.preventDefault();
-                      if (isUnchangedFromSaved) {
-                        handleCancelEditDriverName();
-                      } else {
-                        void handleSaveDriverNameClick();
-                      }
+                      void handleSaveDriverNameClick();
                     }
                   }}
                   style={{
@@ -1526,11 +1538,7 @@ export function App() {
                     color: "#ffffff",
                     fontSize: 12,
                     fontWeight: 700,
-                    whiteSpace: "nowrap",
-                    cursor:
-                      driverNameIsEmpty || isUnchangedFromSaved || isSavingName
-                        ? "not-allowed"
-                        : "pointer",
+                    cursor: "pointer",
                   }}
                 >
                   {isSavingName ? "Saving..." : hasSavedDriverName ? "Save" : "Save Name"}
@@ -1548,8 +1556,7 @@ export function App() {
                       color: "#c9d1d9",
                       fontSize: 12,
                       fontWeight: 600,
-                      whiteSpace: "nowrap",
-                      cursor: isSavingName ? "not-allowed" : "pointer",
+                      cursor: "pointer",
                     }}
                   >
                     Cancel
@@ -1557,8 +1564,7 @@ export function App() {
                 )}
               </div>
             )}
-
-            {nameFeedback ? (
+            {nameFeedback && (
               <span
                 style={{
                   fontSize: 11,
@@ -1567,28 +1573,6 @@ export function App() {
                 }}
               >
                 {nameFeedback.text}
-              </span>
-            ) : isNameLocked && isNameOnCooldown ? (
-              <span style={{ fontSize: 11, color: "#8b949e" }}>
-                24h rename cooldown active — next Driver Name edit available in {cooldownLabel}.
-              </span>
-            ) : isNameLocked ? (
-              <span style={{ fontSize: 11, color: "#8b949e" }}>
-                Reserved on your account across matches and disconnects. Click Edit to rename (24h cooldown per change).
-              </span>
-            ) : driverNameOnlySpaces ? (
-              <span style={{ fontSize: 11, color: "#ff7b72", fontWeight: 600 }}>
-                Driver Name cannot be only spaces.
-              </span>
-            ) : driverNameIsEmpty ? (
-              <span style={{ fontSize: 11, color: "#f2cc60" }}>
-                Required. Must be unique across all drivers (1–{MAX_DRIVER_NAME_LENGTH} characters).
-              </span>
-            ) : (
-              <span style={{ fontSize: 11, color: "#8b949e" }}>
-                {isUnchangedFromSaved
-                  ? "Type a new Driver Name or click Cancel to keep your current name."
-                  : "Click Save to verify availability and reserve this Driver Name (locks changes for 24h)."}
               </span>
             )}
           </div>
@@ -1604,63 +1588,20 @@ export function App() {
               gap: 6,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                <span
-                  style={{
-                    width: 11,
-                    height: 11,
-                    borderRadius: 3,
-                    backgroundColor: garageVehicle?.primaryColor || "#3fb950",
-                    border: "1px solid #8b949e",
-                    flexShrink: 0,
-                  }}
-                />
-                <strong style={{ fontSize: 13 }}>
-                  {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
-                </strong>
-              </div>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: "2px 6px",
-                  borderRadius: 999,
-                  backgroundColor: "#161b22",
-                  border: "1px solid #30363d",
-                  color: "#8b949e",
-                }}
-              >
-                Active Vehicle
-              </span>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 13 }}>
+                {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
+              </strong>
+              <span style={{ fontSize: 10, color: "#8b949e" }}>Active Vehicle</span>
             </div>
-
             <div style={{ fontSize: 12, color: "#c9d1d9" }}>
-              <span style={{ color: "#7ee787", fontWeight: 700 }}>
-                {garageVehicle?.maxHp ?? 100} HP
-              </span>
+              <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
               <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
               <span>Move {garageVehicle?.moveRange ?? 3}</span>
               <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-              <span>HC {garageVehicle?.handlingClass ?? 3}</span>
-              <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-              <span>Tires {garageVehicle?.tireHp ?? 20}</span>
+              <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
             </div>
-
-            <div style={{ fontSize: 11, color: "#c9d1d9" }}>
-              <span style={{ color: "#8b949e" }}>Top Mount 1:</span>{" "}
-              <strong>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</strong>
-              {garageVehicle?.weaponSlot2Label && (
-                <>
-                  {" "}
-                  • <span style={{ color: "#8b949e" }}>Mount 2:</span>{" "}
-                  <strong>{garageVehicle.weaponSlot2Label}</strong>
-                </>
-              )}
-            </div>
-
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
-              <span style={{ fontSize: 11, color: "#8b949e", marginRight: 2 }}>Armor:</span>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
               <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
               <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
               <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
@@ -1669,6 +1610,18 @@ export function App() {
               <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
             </div>
           </div>
+
+          <PendingMatchesBrowser
+            matches={pendingMatches}
+            loading={pendingLoading}
+            selectedInviteRoomId={inviteRoomId}
+            disabledJoin={driverNameIsEmpty || isSavingName}
+            copiedRoomId={copiedRoomId}
+            onRefresh={() => void refreshPendingMatches()}
+            onJoinRoom={(roomId) => void joinBattle(roomId)}
+            onCopyInvite={(roomId) => void handleCopyInvite(roomId)}
+            onClearInvite={clearInviteRoomId}
+          />
 
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
             <strong>Scenario (2–4 Players)</strong>
@@ -1684,7 +1637,7 @@ export function App() {
 
           <button
             disabled={driverNameIsEmpty || isSavingName}
-            onClick={joinBattle}
+            onClick={() => void joinBattle()}
             style={{
               marginTop: 4,
               padding: "13px 16px",
@@ -1697,30 +1650,21 @@ export function App() {
               cursor: driverNameIsEmpty || isSavingName ? "not-allowed" : "pointer",
             }}
           >
-            Join 2–4 Player Battle Room
+            {inviteRoomId ? `Join Invited Room (${inviteRoomId})` : "Join 2–4 Player Battle Room"}
           </button>
 
-          <nav
-            aria-label="Site links"
-            style={{
-              marginTop: 6,
-              display: "flex",
-              justifyContent: "center",
-              gap: 14,
-              fontSize: 12,
-              color: "#8b949e",
-            }}
-          >
-            <a href="/about/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              About
+          <div style={{ textAlign: "center" }}>
+            <a
+              href="?view=spectate"
+              onClick={(e) => {
+                e.preventDefault();
+                openSpectatorView();
+              }}
+              style={{ color: "#58a6ff", fontSize: 12, fontWeight: 600, textDecoration: "none" }}
+            >
+              Watch Live Matches (Spectator) →
             </a>
-            <a href="/privacy/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              Privacy
-            </a>
-            <a href="/support/" style={{ color: "#8b949e", textDecoration: "none" }}>
-              Support
-            </a>
-          </nav>
+          </div>
         </div>
       ) : (
         <>
@@ -1735,9 +1679,7 @@ export function App() {
               minWidth: 0,
             }}
           >
-            <span style={pillStyle}>
-              {activeScenario === "capture" ? "Zone" : "FFA"}
-            </span>
+            <span style={pillStyle}>{activeScenario === "capture" ? "Zone" : "FFA"}</span>
             <span style={pillStyle}>T{turnNumber}</span>
             {phase === "playing" && !disconnected && turnDeadlineMs > 0 && (
               <span
@@ -1810,77 +1752,27 @@ export function App() {
                         height: 10,
                         borderRadius: 3,
                         backgroundColor: selfPlayer.color || VEHICLE_PALETTE[0],
-                        display: "inline-block",
                         flexShrink: 0,
                       }}
                     />
-                    <strong
-                      title={selfPlayer.username}
-                      style={{
-                        fontSize: 13,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        minWidth: 0,
-                      }}
-                    >
+                    <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {selfPlayer.username}
                     </strong>
                     <WinBadgeInline wins={winsCount} />
-                    <strong style={{ fontSize: 12, color: "#c9d1d9", flexShrink: 0 }}>
-                      [{selfPlayer.facing}]
-                    </strong>
-                    <strong style={{ color: "#7ee787", fontSize: 12, flexShrink: 0 }}>
-                      {selfPlayer.hp} HP
-                    </strong>
+                    <strong style={{ fontSize: 12, color: "#c9d1d9" }}>[{selfPlayer.facing}]</strong>
+                    <strong style={{ color: "#7ee787", fontSize: 12 }}>{selfPlayer.hp} HP</strong>
                   </div>
                   <div style={{ color: "#c9d1d9" }}>
-                    <span style={{ color: "#8b949e" }}>Spd:</span> {selfPlayer.speed}/{selfPlayer.maxSpeed}
-                    <span style={{ color: "#30363d", margin: "0 5px" }}>|</span>
-                    <span style={{ color: "#8b949e" }}>HS:</span> {selfPlayer.handlingStatus}/{selfPlayer.handlingClass}
+                    Spd: {selfPlayer.speed}/{selfPlayer.maxSpeed} | HS: {selfPlayer.handlingStatus}/{selfPlayer.handlingClass}
                   </div>
                   <div style={{ color: "#c9d1d9" }}>
-                    <span style={{ color: "#8b949e" }}>Tires:</span>{" "}
-                    <strong style={{ color: tireColor.text }}>
-                      {selfPlayer.tireHp}/{selfPlayer.maxTireHp}
-                    </strong>
-                    <span style={{ color: "#30363d", margin: "0 5px" }}>|</span>
-                    <span style={{ color: "#8b949e" }}>Pts:</span> {selfPlayer.score}
-                    {selfPlayer.crashStatus !== "none" && (
-                      <span style={{ color: "#ff7b72", fontWeight: 700, marginLeft: 5 }}>
-                        ({selfPlayer.crashStatus.toUpperCase()})
-                      </span>
-                    )}
+                    Tires: <strong style={{ color: tireColor.text }}>{selfPlayer.tireHp}/{selfPlayer.maxTireHp}</strong> | Pts: {selfPlayer.score}
                   </div>
                   <div style={{ fontSize: 11, color: "#8b949e" }}>
-                    Mod:{" "}
-                    <strong
-                      style={{
-                        color:
-                          totalModValue < 0
-                            ? "#ff7b72"
-                            : totalModValue > 0
-                              ? "#7ee787"
-                              : "#c9d1d9",
-                      }}
-                    >
-                      {previewMods.length > 0 ? formatSigned(totalModValue) : "0"}
-                    </strong>
-                    {previewMods.length > 0 && (
-                      <span> ({previewMods.map((m) => m.label).join(", ")})</span>
-                    )}
+                    Mod: <strong>{previewMods.length > 0 ? formatSigned(totalModValue) : "0"}</strong>
                   </div>
                 </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "center",
-                    borderLeft: "1px solid #21262d",
-                    paddingLeft: 8,
-                    minWidth: 0,
-                  }}
-                >
+                <div style={{ display: "flex", justifyContent: "center", borderLeft: "1px solid #21262d", paddingLeft: 8 }}>
                   <MiniCarSchematic player={selfPlayer} />
                 </div>
               </div>
@@ -1902,13 +1794,10 @@ export function App() {
 
             <div className="battle-controls-area">
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, color: "#8b949e" }}>
-                  🎯 ENEMY TARGETS
-                </div>
-
+                <div style={{ fontSize: 10, fontWeight: 700, color: "#8b949e" }}>🎯 ENEMY TARGETS</div>
                 {allOpponents.length === 0 ? (
                   <div style={{ fontSize: 12, color: "#8b949e" }}>
-                    Waiting for opponents to join...
+                    Waiting for opponents… Copy <strong>Invite Link</strong> above to invite friends.
                   </div>
                 ) : (
                   allOpponents.map((enemy) => {
@@ -1918,120 +1807,28 @@ export function App() {
                     const inWeaponRange = dist <= maxWeaponRange;
                     const inRamRange = dist <= 2;
                     const enemyWins = (enemy as ArenaPlayerView & { wins?: number }).wins ?? 0;
-
                     if (enemy.eliminated) {
                       return (
-                        <div
-                          key={enemy.sessionId}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 6,
-                            paddingTop: 3,
-                            borderTop: "1px solid #21262d",
-                            color: "#6e7681",
-                            fontSize: 12,
-                            minWidth: 0,
-                          }}
-                        >
-                          <span
-                            style={{
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {enemy.username}
-                            <WinBadgeInline wins={enemyWins} /> (Eliminated)
-                          </span>
+                        <div key={enemy.sessionId} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#6e7681" }}>
+                          <span>{enemy.username}<WinBadgeInline wins={enemyWins} /> (Eliminated)</span>
                           {renderHitMissBadge(enemy.sessionId)}
                         </div>
                       );
                     }
-
                     return (
-                      <div
-                        key={enemy.sessionId}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 6,
-                          paddingTop: 4,
-                          borderTop: "1px solid #21262d",
-                          minWidth: 0,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 5,
-                            minWidth: 0,
-                            fontSize: 12,
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 9,
-                              height: 9,
-                              borderRadius: 2,
-                              backgroundColor: enemy.color || VEHICLE_PALETTE[1],
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span
-                            title={enemy.username}
-                            style={{
-                              fontWeight: 600,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {enemy.username}
-                          </span>
+                      <div key={enemy.sessionId} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, paddingTop: 4, borderTop: "1px solid #21262d" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, fontSize: 12 }}>
+                          <span style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: enemy.color || VEHICLE_PALETTE[1], flexShrink: 0 }} />
+                          <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{enemy.username}</span>
                           <WinBadgeInline wins={enemyWins} />
-                          <span style={{ color: "#8b949e", whiteSpace: "nowrap", fontSize: 11, flexShrink: 0 }}>
-                            ({enemy.hp}HP | {enemy.facing})
-                          </span>
+                          <span style={{ color: "#8b949e", fontSize: 11 }}>({enemy.hp}HP | {enemy.facing})</span>
                         </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                           {renderHitMissBadge(enemy.sessionId)}
-                          <button
-                            disabled={!isMyTurn || Boolean(selfPlayer?.hasAttacked) || !inWeaponRange}
-                            onClick={() => handleAttack(enemy)}
-                            style={{
-                              padding: "4px 8px",
-                              minHeight: 28,
-                              borderRadius: 6,
-                              border: "1px solid #da3633",
-                              backgroundColor: "#49191b",
-                              color: "#ff7b72",
-                              fontWeight: 700,
-                              fontSize: 11,
-                              cursor: "pointer",
-                            }}
-                          >
+                          <button disabled={!isMyTurn || Boolean(selfPlayer?.hasAttacked) || !inWeaponRange} onClick={() => handleAttack(enemy)} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #da3633", backgroundColor: "#49191b", color: "#ff7b72", fontWeight: 700, fontSize: 11, cursor: "pointer" }}>
                             Attack
                           </button>
-                          <button
-                            disabled={!isMyTurn || Boolean(selfPlayer?.hasMoved) || !inRamRange}
-                            onClick={() => room.send("ram", { targetSessionId: enemy.sessionId })}
-                            style={{
-                              padding: "4px 8px",
-                              minHeight: 28,
-                              borderRadius: 6,
-                              border: "1px solid #d29922",
-                              backgroundColor: "#3b2e13",
-                              color: "#f2cc60",
-                              fontWeight: 700,
-                              fontSize: 11,
-                              cursor: "pointer",
-                            }}
-                          >
+                          <button disabled={!isMyTurn || Boolean(selfPlayer?.hasMoved) || !inRamRange} onClick={() => room.send("ram", { targetSessionId: enemy.sessionId })} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #d29922", backgroundColor: "#3b2e13", color: "#f2cc60", fontWeight: 700, fontSize: 11, cursor: "pointer" }}>
                             Ram
                           </button>
                         </div>
@@ -2041,264 +1838,55 @@ export function App() {
                 )}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6, minWidth: 0 }}>
-                <span
-                  style={{
-                    textAlign: "center",
-                    padding: "4px 6px",
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    backgroundColor: moveAvailable ? "#132c4e" : "#161b22",
-                    border: `1px solid ${moveAvailable ? "#388bfd" : "#30363d"}`,
-                    color: moveAvailable ? "#79c0ff" : "#6e7681",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6 }}>
+                <span style={{ textAlign: "center", padding: "4px 6px", borderRadius: 999, fontSize: 11, fontWeight: 700, backgroundColor: moveAvailable ? "#132c4e" : "#161b22", border: `1px solid ${moveAvailable ? "#388bfd" : "#30363d"}`, color: moveAvailable ? "#79c0ff" : "#6e7681" }}>
                   {moveAvailable ? `✓ Move (${selfPlayer?.moveRange ?? 3} tiles)` : "Move Used"}
                 </span>
-                <span
-                  style={{
-                    textAlign: "center",
-                    padding: "4px 6px",
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    backgroundColor: attackAvailable
-                      ? "#49191b"
-                      : attackResult?.outcome === "hit"
-                        ? "#173b26"
-                        : attackResult?.outcome === "miss"
-                          ? "#3b2e13"
-                          : "#161b22",
-                    border: `1px solid ${
-                      attackAvailable
-                        ? "#da3633"
-                        : attackResult?.outcome === "hit"
-                          ? "#3fb950"
-                          : attackResult?.outcome === "miss"
-                            ? "#f0a52a"
-                            : "#30363d"
-                    }`,
-                    color: attackAvailable
-                      ? "#ff7b72"
-                      : attackResult?.outcome === "hit"
-                        ? "#7ee787"
-                        : attackResult?.outcome === "miss"
-                          ? "#f2cc60"
-                          : "#6e7681",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {attackAvailable
-                    ? `✓ Attack (Rng ${maxWeaponRange})`
-                    : attackResult?.outcome === "hit"
-                      ? attackResult.damage && attackResult.damage > 0
-                        ? `✓ HIT (-${attackResult.damage}) • Attack Used`
-                        : "✓ HIT • Attack Used"
-                      : attackResult?.outcome === "miss"
-                        ? "✗ MISS • Attack Used"
-                        : !hasEnemyInRange && isMyTurn && !selfPlayer?.hasAttacked
-                          ? `Out of Range (${maxWeaponRange})`
-                          : "Attack Used"}
+                <span style={{ textAlign: "center", padding: "4px 6px", borderRadius: 999, fontSize: 11, fontWeight: 700, backgroundColor: attackAvailable ? "#49191b" : "#161b22", border: `1px solid ${attackAvailable ? "#da3633" : "#30363d"}`, color: attackAvailable ? "#ff7b72" : "#6e7681" }}>
+                  {attackAvailable ? `✓ Attack (Rng ${maxWeaponRange})` : "Attack Used"}
                 </span>
               </div>
 
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 5 }}>
-                  <button
-                    disabled={!isMyTurn || atMaxSpeed}
-                    onClick={() => room.send("set_speed", { mode: "accel" })}
-                    style={{
-                      padding: "6px 2px",
-                      minHeight: 32,
-                      borderRadius: 6,
-                      border: "1px solid #30363d",
-                      backgroundColor: "#21262d",
-                      color: "#e6edf3",
-                      fontWeight: 600,
-                      fontSize: 11,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Accel
-                  </button>
-                  <button
-                    disabled={!isMyTurn}
-                    onClick={() => room.send("set_speed", { mode: "brake" })}
-                    style={{
-                      padding: "6px 2px",
-                      minHeight: 32,
-                      borderRadius: 6,
-                      border: "1px solid #30363d",
-                      backgroundColor: "#21262d",
-                      color: "#e6edf3",
-                      fontWeight: 600,
-                      fontSize: 11,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Brake
-                  </button>
-                  <button
-                    disabled={!isMyTurn || Boolean(selfPlayer?.hasDropped) || dropAmmo <= 0}
-                    onClick={() => room.send("drop_weapon", { kind: "oil" })}
-                    style={{
-                      padding: "6px 2px",
-                      minHeight: 32,
-                      borderRadius: 6,
-                      border: "1px solid #30363d",
-                      backgroundColor: "#21262d",
-                      color: "#e6edf3",
-                      fontWeight: 600,
-                      fontSize: 11,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Oil ({dropAmmo})
-                  </button>
-                  <button
-                    disabled={!isMyTurn || Boolean(selfPlayer?.hasDropped) || dropAmmo <= 0}
-                    onClick={() => room.send("drop_weapon", { kind: "spikes" })}
-                    style={{
-                      padding: "6px 2px",
-                      minHeight: 32,
-                      borderRadius: 6,
-                      border: "1px solid #30363d",
-                      backgroundColor: "#21262d",
-                      color: "#e6edf3",
-                      fontWeight: 600,
-                      fontSize: 11,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Spikes ({dropAmmo})
-                  </button>
+                  <button disabled={!isMyTurn || atMaxSpeed} onClick={() => room.send("set_speed", { mode: "accel" })} style={{ padding: "6px 2px", borderRadius: 6, border: "1px solid #30363d", backgroundColor: "#21262d", color: "#e6edf3", fontSize: 11, cursor: "pointer" }}>Accel</button>
+                  <button disabled={!isMyTurn} onClick={() => room.send("set_speed", { mode: "brake" })} style={{ padding: "6px 2px", borderRadius: 6, border: "1px solid #30363d", backgroundColor: "#21262d", color: "#e6edf3", fontSize: 11, cursor: "pointer" }}>Brake</button>
+                  <button disabled={!isMyTurn || Boolean(selfPlayer?.hasDropped) || dropAmmo <= 0} onClick={() => room.send("drop_weapon", { kind: "oil" })} style={{ padding: "6px 2px", borderRadius: 6, border: "1px solid #30363d", backgroundColor: "#21262d", color: "#e6edf3", fontSize: 11, cursor: "pointer" }}>Oil ({dropAmmo})</button>
+                  <button disabled={!isMyTurn || Boolean(selfPlayer?.hasDropped) || dropAmmo <= 0} onClick={() => room.send("drop_weapon", { kind: "spikes" })} style={{ padding: "6px 2px", borderRadius: 6, border: "1px solid #30363d", backgroundColor: "#21262d", color: "#e6edf3", fontSize: 11, cursor: "pointer" }}>Spikes ({dropAmmo})</button>
                 </div>
-
                 {showPostGameButtons ? (
                   <div className="post-game-actions">
-                    <button
-                      onClick={handleNewGame}
-                      style={{
-                        width: "100%",
-                        padding: "8px 12px",
-                        minHeight: 36,
-                        borderRadius: 7,
-                        border: "none",
-                        backgroundColor: "#f0a52a",
-                        color: "#11161d",
-                        fontWeight: 800,
-                        fontSize: 14,
-                        cursor: "pointer",
-                      }}
-                    >
-                      New Game
-                    </button>
-                    <button
-                      onClick={handleLeaveGame}
-                      style={{
-                        width: "100%",
-                        padding: "8px 12px",
-                        minHeight: 36,
-                        borderRadius: 7,
-                        border: "1px solid #da3633",
-                        backgroundColor: "#2d1215",
-                        color: "#ff7b72",
-                        fontWeight: 800,
-                        fontSize: 14,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Leave
-                    </button>
+                    <button onClick={handleNewGame} style={{ width: "100%", padding: "8px 12px", borderRadius: 7, border: "none", backgroundColor: "#f0a52a", color: "#11161d", fontWeight: 800, fontSize: 14, cursor: "pointer" }}>New Game</button>
+                    <button onClick={handleLeaveGame} style={{ width: "100%", padding: "8px 12px", borderRadius: 7, border: "1px solid #da3633", backgroundColor: "#2d1215", color: "#ff7b72", fontWeight: 800, fontSize: 14, cursor: "pointer" }}>Leave</button>
                   </div>
                 ) : (
-                  <button
-                    disabled={!isMyTurn}
-                    onClick={() => room.send("end_turn")}
-                    style={{
-                      width: "100%",
-                      padding: "8px 12px",
-                      minHeight: 36,
-                      borderRadius: 7,
-                      border: noActionsLeft ? "2px solid #ffffff" : "none",
-                      backgroundColor: "#f0a52a",
-                      color: "#11161d",
-                      fontWeight: 800,
-                      fontSize: 14,
-                      cursor: "pointer",
-                    }}
-                  >
+                  <button disabled={!isMyTurn} onClick={() => room.send("end_turn")} style={{ width: "100%", padding: "8px 12px", borderRadius: 7, border: noActionsLeft ? "2px solid #ffffff" : "none", backgroundColor: "#f0a52a", color: "#11161d", fontWeight: 800, fontSize: 14, cursor: "pointer" }}>
                     End Turn →
                   </button>
                 )}
               </div>
 
               <div style={{ ...cardStyle, fontSize: 12 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <strong>Battle Log ({battleLog.length})</strong>
                   {battleLog.length > 1 && (
-                    <button
-                      onClick={() => setLogExpanded((prev) => !prev)}
-                      style={{
-                        fontSize: 11,
-                        padding: "2px 8px",
-                        borderRadius: 5,
-                        border: "1px solid #30363d",
-                        backgroundColor: "#21262d",
-                        color: "#c9d1d9",
-                        cursor: "pointer",
-                        flexShrink: 0,
-                      }}
-                    >
+                    <button onClick={() => setLogExpanded((p) => !p)} style={{ fontSize: 11, padding: "2px 8px", borderRadius: 5, border: "1px solid #30363d", backgroundColor: "#21262d", color: "#c9d1d9", cursor: "pointer" }}>
                       {logExpanded ? "Hide ▲" : "History ▼"}
                     </button>
                   )}
                 </div>
-
                 {battleLog.length === 0 ? (
-                  <div
-                    className="battle-log-preview"
-                    style={{ marginTop: 4, color: "#8b949e", fontSize: 11 }}
-                  >
-                    No combat events yet.
-                  </div>
+                  <div style={{ marginTop: 4, color: "#8b949e", fontSize: 11 }}>No combat events yet.</div>
                 ) : logExpanded ? (
-                  <div
-                    className="battle-log-list"
-                    style={{
-                      marginTop: 6,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      fontSize: 11,
-                    }}
-                  >
+                  <div className="battle-log-list" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
                     {battleLog.map((entry, idx) => (
-                      <div
-                        key={idx}
-                        style={{
-                          color: idx === 0 ? "#f0f6fc" : "#8b949e",
-                          borderBottom: "1px solid #21262d",
-                          paddingBottom: 3,
-                          overflowWrap: "anywhere",
-                        }}
-                      >
+                      <div key={idx} style={{ color: idx === 0 ? "#f0f6fc" : "#8b949e", borderBottom: "1px solid #21262d", paddingBottom: 3, overflowWrap: "anywhere" }}>
                         {entry}
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div
-                    title={battleLog[0]}
-                    className="battle-log-preview"
-                    style={{ marginTop: 4, color: "#c9d1d9", fontSize: 11 }}
-                  >
+                  <div title={battleLog[0]} style={{ marginTop: 4, color: "#c9d1d9", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {battleLog[0]}
                   </div>
                 )}
@@ -2309,18 +1897,7 @@ export function App() {
       )}
 
       {statusMsg && (
-        <div
-          style={{
-            padding: "6px 10px",
-            borderRadius: 6,
-            backgroundColor: "#2d1215",
-            border: "1px solid #da3633",
-            color: "#ff7b72",
-            fontSize: 12,
-            fontWeight: 600,
-            overflowWrap: "anywhere",
-          }}
-        >
+        <div style={{ padding: "6px 10px", borderRadius: 6, backgroundColor: "#2d1215", border: "1px solid #da3633", color: "#ff7b72", fontSize: 12, fontWeight: 600, overflowWrap: "anywhere" }}>
           {statusMsg}
         </div>
       )}

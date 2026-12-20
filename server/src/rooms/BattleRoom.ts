@@ -182,12 +182,10 @@ export class BattleRoom extends Room {
     if (!token) {
       throw new ServerError(401, "Authentication required. Please sign in again.");
     }
-
     const { data, error } = await supabaseAdmin.auth.getUser(token);
     if (error || !data?.user) {
       throw new ServerError(401, "Invalid or expired session. Please sign in again.");
     }
-
     const requestedName = normalizeDriverName(options?.driverName);
     if (!requestedName) {
       throw new ServerError(400, "Driver Name is required and cannot be only spaces.");
@@ -195,7 +193,6 @@ export class BattleRoom extends Room {
     if (isAccountEmail(requestedName, data.user.email)) {
       throw new ServerError(400, "Please choose a Driver Name instead of your email address.");
     }
-
     const { data: savedProfileRows, error: saveError } = await supabaseAdmin.rpc(
       "save_driver_name",
       {
@@ -203,7 +200,6 @@ export class BattleRoom extends Room {
         desired_name: requestedName,
       }
     );
-
     if (saveError) {
       if (saveError.code === "23505" || /already taken/i.test(saveError.message || "")) {
         throw new ServerError(409, "That Driver Name is already taken. Please choose another.");
@@ -213,9 +209,7 @@ export class BattleRoom extends Room {
       }
       throw new ServerError(400, saveError.message || "Could not verify Driver Name.");
     }
-
     const savedProfile = Array.isArray(savedProfileRows) ? savedProfileRows[0] : savedProfileRows;
-
     let vehicleId: string | null = savedProfile?.preferred_vehicle_id || null;
     if (!vehicleId) {
       const { data: ensuredId, error: ensureErr } = await supabaseAdmin.rpc(
@@ -227,7 +221,6 @@ export class BattleRoom extends Room {
       }
       vehicleId = ensuredId || null;
     }
-
     const { data: vehicleRow } = vehicleId
       ? await supabaseAdmin
           .from("vehicles")
@@ -238,7 +231,6 @@ export class BattleRoom extends Room {
           .eq("owner_id", data.user.id)
           .maybeSingle()
       : { data: null };
-
     const chassisCode =
       typeof vehicleRow?.chassis_code === "string" && STOCK_LOADOUTS[vehicleRow.chassis_code]
         ? vehicleRow.chassis_code
@@ -248,7 +240,6 @@ export class BattleRoom extends Room {
       typeof vehicleRow?.weapon_slot === "string" && WEAPON_PROFILES[vehicleRow.weapon_slot]
         ? vehicleRow.weapon_slot
         : loadout.defaultWeapon;
-
     return {
       playerId: data.user.id,
       username: typeof savedProfile?.username === "string" ? savedProfile.username : requestedName,
@@ -270,14 +261,12 @@ export class BattleRoom extends Room {
     this.state.gridHeight = 10;
     this.state.scenario = options.scenario === "capture" ? "capture" : "ffa";
     this.state.turnDeadlineMs = 0;
-
     for (const obs of DEFAULT_OBSTACLES) {
       const item = new GridObstacle();
       item.x = obs.x;
       item.y = obs.y;
       this.state.obstacles.push(item);
     }
-
     this.generateRandomHazards();
 
     this.onMessage("drop_weapon", (client: Client, payload: { kind: "oil" | "spikes" }) => {
@@ -308,10 +297,8 @@ export class BattleRoom extends Room {
       this.state.hazards.push(tile);
       actor.hasDropped = true;
       actor.dropAmmo = Math.max(0, actor.dropAmmo - 1);
-
       const tel = this.getTelemetry(client.sessionId, actor.playerId, actor.username);
       tel.dropsCount += 1;
-
       this.activateMatchOnFirstAction("hazard drop");
       this.logPublic(
         `${actor.username} dropped ${dropKind.toUpperCase()} at (${spot.x},${spot.y}) (${actor.dropAmmo} ammo left).`
@@ -327,7 +314,6 @@ export class BattleRoom extends Room {
       const actor = this.state.players.get(client.sessionId);
       if (!actor || actor.eliminated) return;
       this.syncTireLimits(actor);
-
       if (payload?.mode === "accel") {
         if (actor.speed >= actor.maxSpeed) {
           this.syncMoveRangeWithSpeed(actor);
@@ -382,14 +368,11 @@ export class BattleRoom extends Room {
       }
       rammer.facing = computeFacing(target.x - rammer.x, target.y - rammer.y, rammer.facing);
       rammer.hasMoved = true;
-
       const baseDice = rammer.speed >= 40 ? 3 : rammer.speed >= 20 ? 2 : 1;
       let rolled = 0;
       for (let i = 0; i < baseDice; i++) rolled += rollDie();
-
       const dmgToTarget = Math.max(5, Math.round(rolled * rammer.weightDm));
       const dmgToRammer = Math.max(4, Math.round(rolled * target.weightDm * 0.6));
-
       const targetSide = this.resolveHitSide(rammer, target);
       const targetArmorVal = Number(target[targetSide] ?? 0);
       (target[targetSide] as number) = Math.max(0, targetArmorVal - Math.ceil(dmgToTarget * 0.5));
@@ -399,7 +382,6 @@ export class BattleRoom extends Room {
         Math.max(4, dmgToTarget - Math.floor(targetArmorVal * 0.5))
       );
       target.hp = Math.max(0, target.hp - actualTargetHpLoss);
-
       rammer.frontArmor = Math.max(0, rammer.frontArmor - Math.ceil(dmgToRammer * 0.5));
       this.recalculateAverageArmor(rammer);
       const actualRammerHpLoss = Math.min(
@@ -407,7 +389,6 @@ export class BattleRoom extends Room {
         Math.max(3, dmgToRammer - Math.floor(rammer.frontArmor * 0.5))
       );
       rammer.hp = Math.max(0, rammer.hp - actualRammerHpLoss);
-
       const ramTel = this.getTelemetry(client.sessionId, rammer.playerId, rammer.username);
       const tgtTel = this.getTelemetry(target.sessionId, target.playerId, target.username);
       ramTel.ramsCount += 1;
@@ -415,10 +396,8 @@ export class BattleRoom extends Room {
       tgtTel.damageTaken += actualTargetHpLoss;
       ramTel.damageTaken += actualRammerHpLoss;
       tgtTel.damageDealt += actualRammerHpLoss;
-
       rammer.handlingStatus = Math.max(-6, rammer.handlingStatus - 1);
       const ctrl = this.runControlCheck(rammer, "ram impact");
-
       if (target.hp === 0) {
         target.eliminated = true;
         tgtTel.eliminatedByActiveCombat = true;
@@ -467,10 +446,8 @@ export class BattleRoom extends Room {
       actor.x = targetX;
       actor.y = targetY;
       actor.hasMoved = true;
-
       const actorTel = this.getTelemetry(client.sessionId, actor.playerId, actor.username);
       actorTel.movesCount += 1;
-
       let controlNote = "";
       if (turnsMade > 0) {
         actor.handlingStatus = Math.max(-6, actor.handlingStatus - turnsMade);
@@ -506,69 +483,54 @@ export class BattleRoom extends Room {
         });
         return;
       }
-
       const modifiers: ModifierItem[] = [];
       if (range <= 1) modifiers.push({ source: "distance", value: 1 });
       else if (range >= 4) modifiers.push({ source: "distance", value: -1 });
-
       let damageMod = 0;
       if (attacker.tiresBlown > 0) damageMod -= attacker.tiresBlown;
       if (attacker.hp < Math.ceil(attacker.maxHp * 0.5)) damageMod -= 1;
       if (damageMod !== 0) modifiers.push({ source: "damage", value: damageMod });
-
       if (attacker.lastTerrain === "oil") modifiers.push({ source: "oil", value: -2 });
       else if (attacker.lastTerrain === "spikes") modifiers.push({ source: "spikes", value: -1 });
       else if (attacker.lastTerrain === "boost") modifiers.push({ source: "boost", value: 1 });
-
       const totalModifier = modifiers.reduce((sum, m) => sum + m.value, 0);
       const modifierSummary =
         modifiers.length > 0
           ? modifiers.map((m) => `${formatSigned(m.value)} (${m.source})`).join(", ")
           : "0 (none)";
-
       const dice = roll2dDetail();
       const totalRoll = dice.sum + totalModifier;
       attacker.hasAttacked = true;
-
       const atkTel = this.getTelemetry(client.sessionId, attacker.playerId, attacker.username);
       const tgtTel = this.getTelemetry(target.sessionId, target.playerId, target.username);
       atkTel.attacksCount += 1;
-
       this.activateMatchOnFirstAction("attack");
-
       const rollHeader = `Roll: 2 Dice [${dice.d1}][${dice.d2}] is ${dice.sum} | Modifiers: ${modifierSummary} | Total : ${totalRoll} Rolled Needed: ${weapon.toHitTarget}+ | Target`;
       if (totalRoll < weapon.toHitTarget) {
         this.logPublic(`${attacker.username} fired at ${target.username} — ${rollHeader} (MISS)`);
         return;
       }
-
       let diceSum = weapon.bonusDamage;
       for (let i = 0; i < weapon.diceCount; i++) {
         diceSum += rollDie();
       }
-
       const hitSide = this.resolveHitSide(attacker, target);
       const sideArmorValue = Number(target[hitSide] ?? 0);
       const absorbed = Math.min(sideArmorValue, Math.ceil(diceSum * 0.4));
       (target[hitSide] as number) = Math.max(0, sideArmorValue - absorbed);
       this.recalculateAverageArmor(target);
-
       const rawDamage = Math.round(diceSum * (attacker.attackPower / 30));
       const damage = Math.min(target.hp, Math.max(8, rawDamage - Math.min(target.armor, sideArmorValue)));
       target.hp = Math.max(0, target.hp - damage);
-
       atkTel.damageDealt += damage;
       tgtTel.damageTaken += damage;
-
       const tireHit = rollDie() >= 5 ? 6 : 3;
       this.applyTireDamage(target, tireHit);
-
       if (target.hp === 0) {
         target.eliminated = true;
         tgtTel.eliminatedByActiveCombat = true;
         attacker.score += 1;
       }
-
       const sideLabel = hitSide.replace("Armor", "").toUpperCase();
       this.logPublic(
         `${attacker.username} hit ${target.username} — ${rollHeader} (HIT ${sideLabel}) -> ${damage} HP (absorbed ${absorbed}) & ${tireHit} tire dmg`
@@ -606,14 +568,12 @@ export class BattleRoom extends Room {
         "Match is already in progress. Please click Join again for a new room."
       );
     }
-
     if (options.scenario === "capture" && this.state.players.size === 0) {
       this.state.scenario = "capture";
     }
     const verified = auth || (client.auth as VerifiedAuth | undefined);
     const seatIndex = this.state.players.size;
     const spawn = DEFAULT_SPAWNS[seatIndex % DEFAULT_SPAWNS.length];
-
     const vSpec = verified?.vehicle;
     const loadout =
       STOCK_LOADOUTS[vSpec?.chassisCode || "interceptor"] || STOCK_LOADOUTS.interceptor;
@@ -622,12 +582,10 @@ export class BattleRoom extends Room {
         ? vSpec.weaponCode
         : loadout.defaultWeapon;
     const weaponProfile = WEAPON_PROFILES[chosenWeapon] || WEAPON_PROFILES.mg;
-
     const startFrontArmor = loadout.frontArmor + (vSpec?.bonusFrontArmor ?? 0);
     const startBackArmor = loadout.backArmor + (vSpec?.bonusBackArmor ?? 0);
     const startRightArmor = loadout.rightArmor + (vSpec?.bonusRightArmor ?? 0);
     const startLeftArmor = loadout.leftArmor + (vSpec?.bonusLeftArmor ?? 0);
-
     const car = new CarPlayer();
     car.sessionId = client.sessionId;
     car.playerId = verified?.playerId || client.sessionId;
@@ -653,21 +611,18 @@ export class BattleRoom extends Room {
     car.hp = loadout.maxHp;
     car.baseMoveRange = loadout.moveRange;
     car.attackPower = loadout.attackPower;
-
     car.frontArmor = startFrontArmor;
     car.backArmor = startBackArmor;
     car.rightArmor = startRightArmor;
     car.leftArmor = startLeftArmor;
     car.topArmor = loadout.topArmor;
     car.underArmor = loadout.underArmor;
-
     car.maxFrontArmor = startFrontArmor;
     car.maxBackArmor = startBackArmor;
     car.maxRightArmor = startRightArmor;
     car.maxLeftArmor = startLeftArmor;
     car.maxTopArmor = loadout.topArmor;
     car.maxUnderArmor = loadout.underArmor;
-
     this.recalculateAverageArmor(car);
     car.maxTireHp = loadout.tireHp;
     car.tireHp = loadout.tireHp;
@@ -675,9 +630,13 @@ export class BattleRoom extends Room {
     car.dropAmmo = MAX_DROPPED_HAZARDS_PER_PLAYER;
     this.syncTireLimits(car);
     this.syncMoveRangeWithSpeed(car);
-
     this.state.players.set(client.sessionId, car);
     this.getTelemetry(client.sessionId, car.playerId, car.username, verified?.wins ?? 0);
+
+    client.send("room_meta", {
+      roomId: this.roomId,
+      invitePath: `/?invite=${encodeURIComponent(this.roomId)}`,
+    });
 
     if (this.state.phase === "waiting" && this.state.players.size >= 2) {
       this.state.phase = "playing";
@@ -710,7 +669,6 @@ export class BattleRoom extends Room {
       }
       return;
     }
-
     if (leaving) {
       const wasAlive = !leaving.eliminated;
       leaving.eliminated = true;
@@ -739,16 +697,13 @@ export class BattleRoom extends Room {
   ) {
     if (this.hasSettled) return;
     this.hasSettled = true;
-
     const allStats = Array.from(this.telemetry.values());
     const activePlayers = allStats.filter((t) => this.isEligibleActivePlayer(t));
     const winnerTel = winnerSessionId ? this.telemetry.get(winnerSessionId) : undefined;
     const winnerIsActive = winnerTel ? this.isEligibleActivePlayer(winnerTel) : false;
-
     const defeatedActiveOpponents = activePlayers.filter(
       (p) => p.sessionId !== winnerSessionId && p.eliminatedByActiveCombat
     );
-
     let outcomeType: "defeat_win" | "rage_quit_tier" | "no_payout" = "no_payout";
     const payouts: Array<{
       playerId: string;
@@ -757,7 +712,6 @@ export class BattleRoom extends Room {
       defeatedCount: number;
       reason: string;
     }> = [];
-
     if (
       winnerSessionId &&
       winnerIsActive &&
@@ -782,7 +736,6 @@ export class BattleRoom extends Room {
         const car = this.state.players.get(p.sessionId);
         return Boolean(car && !car.eliminated && !p.leftBeforeDefeat);
       });
-
       for (const rem of remainingActive) {
         if (rem.activeTurnsParticipated < MIN_TURNS_FOR_RAGE_QUIT_TIER) continue;
         const matchedTier = RAGE_QUIT_TIERS.find(
@@ -801,7 +754,6 @@ export class BattleRoom extends Room {
           `Settlement: ${rem.username} received +${matchedTier.credits} CR (${matchedTier.label} rage-quit consolation).`
         );
       }
-
       if (payouts.length === 0) {
         this.logPublic(
           "Settlement: No credits awarded (opponent left before defeat or activity threshold not met)."
@@ -810,9 +762,7 @@ export class BattleRoom extends Room {
     } else {
       this.logPublic("Settlement: No credits awarded (no qualifying active opponent defeated).");
     }
-
     const winnerPlayerId = outcomeType === "defeat_win" && winnerTel ? winnerTel.playerId : null;
-
     const { error } = await supabaseAdmin.rpc("settle_match_rewards", {
       p_room_id: this.roomId,
       p_scenario: this.state.scenario,
@@ -831,24 +781,20 @@ export class BattleRoom extends Room {
       removeMatch(this.roomId);
       return;
     }
-
     const phase: MatchPhase =
       this.state.phase === "playing"
         ? "playing"
         : this.state.phase === "finished"
           ? "finished"
           : "waiting";
-
     const obstacles: Array<{ x: number; y: number }> = [];
     this.state.obstacles.forEach((o) => {
       obstacles.push({ x: o.x, y: o.y });
     });
-
     const hazards: Array<{ x: number; y: number; kind: string }> = [];
     this.state.hazards.forEach((h) => {
       hazards.push({ x: h.x, y: h.y, kind: h.kind });
     });
-
     const players: SpectatorPlayerView[] = Array.from(this.state.players.values())
       .sort((a, b) => a.seatOrder - b.seatOrder)
       .map((p) => ({
@@ -894,7 +840,6 @@ export class BattleRoom extends Room {
         isActive: p.sessionId === this.state.activeSessionId,
         isSelf: false,
       }));
-
     updateMatchSnapshot({
       roomId: this.roomId,
       phase,
@@ -918,25 +863,20 @@ export class BattleRoom extends Room {
     const gridH = this.state.gridHeight;
     const midX = Math.floor(gridW / 2);
     const midY = Math.floor(gridH / 2);
-
     const quadrants: MapQuadrant[] = [
       { xMin: 0, xMax: midX - 1, yMin: 0, yMax: midY - 1 },
       { xMin: midX, xMax: gridW - 1, yMin: 0, yMax: midY - 1 },
       { xMin: 0, xMax: midX - 1, yMin: midY, yMax: gridH - 1 },
       { xMin: midX, xMax: gridW - 1, yMin: midY, yMax: gridH - 1 },
     ];
-
     const blocked = new Set<string>();
     for (const obs of DEFAULT_OBSTACLES) blocked.add(`${obs.x},${obs.y}`);
     for (const spawn of DEFAULT_SPAWNS) blocked.add(`${spawn.x},${spawn.y}`);
-
     const hazardKinds: Array<"oil" | "spikes" | "boost"> = ["oil", "spikes", "boost"];
     const counts: Record<"oil" | "spikes" | "boost", number> = { oil: 0, spikes: 0, boost: 0 };
-
     for (const kind of hazardKinds) {
       const targetCount = Math.floor(Math.random() * 4);
       const chosenQuadrants = shuffleArray(quadrants).slice(0, targetCount);
-
       for (const quad of chosenQuadrants) {
         const candidates: Array<{ x: number; y: number }> = [];
         for (let y = quad.yMin; y <= quad.yMax; y++) {
@@ -947,7 +887,6 @@ export class BattleRoom extends Room {
         if (candidates.length === 0) continue;
         const pick = candidates[Math.floor(Math.random() * candidates.length)];
         blocked.add(`${pick.x},${pick.y}`);
-
         const tile = new HazardTile();
         tile.x = pick.x;
         tile.y = pick.y;
@@ -956,7 +895,6 @@ export class BattleRoom extends Room {
         counts[kind] += 1;
       }
     }
-
     console.log(
       `Room ${this.roomId} hazards — oil: ${counts.oil}, spikes: ${counts.spikes}, boost: ${counts.boost}`
     );
@@ -1140,7 +1078,6 @@ export class BattleRoom extends Room {
     const currentIndex = alive.findIndex((p) => p.sessionId === this.state.activeSessionId);
     const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % alive.length;
     if (nextIndex === 0) this.state.turnNumber += 1;
-
     const nextPlayer = alive[nextIndex];
     nextPlayer.hasMoved = false;
     nextPlayer.hasAttacked = false;
@@ -1164,7 +1101,6 @@ export class BattleRoom extends Room {
 
   private checkMatchWinner(endReason: "combat_ko" | "capture_objective" | "player_left") {
     if (this.state.phase !== "playing") return;
-
     if (this.state.scenario === "capture") {
       const leader = Array.from(this.state.players.values()).find(
         (p) => !p.eliminated && p.score >= 5
@@ -1182,7 +1118,6 @@ export class BattleRoom extends Room {
         return;
       }
     }
-
     const alive = Array.from(this.state.players.values()).filter((p) => !p.eliminated);
     if (alive.length === 1) {
       const winner = alive[0];

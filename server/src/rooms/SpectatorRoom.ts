@@ -3,83 +3,140 @@ import {
   getActiveMatchSummaries,
   getMatchSnapshot,
   subscribeMatchRegistry,
-  type RegistryEvent,
+  type MatchSummary,
 } from "../lib/matchRegistry";
 
+export interface PendingMatchSummary extends MatchSummary {
+  inviteUrlPath: string;
+  isJoinable: boolean;
+}
+
 export class SpectatorRoom extends Room {
-  maxClients = 50;
-  private watchingBySession = new Map<string, string>();
+  private watchedRoomId: string | null = null;
   private unsubscribeRegistry: (() => void) | null = null;
 
+  private buildPendingMatches(): PendingMatchSummary[] {
+    return getActiveMatchSummaries()
+      .filter((m) => m.phase === "waiting" && m.playerCount < m.maxClients)
+      .map((m) => ({
+        ...m,
+        inviteUrlPath: `/?invite=${encodeURIComponent(m.roomId)}`,
+        isJoinable: true,
+      }));
+  }
+
+  private sendLists(client?: Client) {
+    const allMatches = getActiveMatchSummaries();
+    const pendingMatches = this.buildPendingMatches();
+    if (client) {
+      client.send("matches_list", { matches: allMatches });
+      client.send("pending_matches_list", { matches: pendingMatches });
+      return;
+    }
+    this.broadcast("matches_list", { matches: allMatches });
+    this.broadcast("pending_matches_list", { matches: pendingMatches });
+  }
+
+  private sendSnapshotFor(client: Client, roomId: string) {
+    const snap = getMatchSnapshot(roomId);
+    if (!snap || (snap.phase !== "waiting" && snap.phase !== "playing")) {
+      client.send("match_not_found", {
+        roomId,
+        message: "That match is no longer Waiting or In Progress.",
+      });
+      return;
+    }
+    client.send("match_snapshot", { snapshot: snap });
+  }
+
   onCreate() {
-    this.unsubscribeRegistry = subscribeMatchRegistry((event: RegistryEvent) => {
-      if (event.type === "list_updated") {
-        const matches = getActiveMatchSummaries();
-        for (const client of this.clients) {
-          // Only push list refreshes to viewers currently browsing the match list
-          if (!this.watchingBySession.has(client.sessionId)) {
-            client.send("matches_list", { matches });
-          }
-        }
-        return;
-      }
-
-      if (event.type === "snapshot") {
-        for (const client of this.clients) {
-          if (this.watchingBySession.get(client.sessionId) === event.roomId) {
-            client.send("match_snapshot", { snapshot: event.snapshot });
-          }
-        }
-        return;
-      }
-
-      if (event.type === "removed") {
-        for (const client of this.clients) {
-          if (this.watchingBySession.get(client.sessionId) === event.roomId) {
-            this.watchingBySession.delete(client.sessionId);
-            client.send("match_removed", {
-              roomId: event.roomId,
-              message: "This match has closed and been removed from the live list.",
-            });
-          }
-        }
+    this.onMessage("get_matches", (client: Client) => {
+      this.sendLists(client);
+      if (this.watchedRoomId) {
+        this.sendSnapshotFor(client, this.watchedRoomId);
       }
     });
 
-    this.onMessage("get_matches", (client: Client) => {
-      client.send("matches_list", { matches: getActiveMatchSummaries() });
+    this.onMessage("get_pending_matches", (client: Client) => {
+      client.send("pending_matches_list", { matches: this.buildPendingMatches() });
+    });
+
+    this.onMessage("check_invite", (client: Client, payload: { roomId?: string }) => {
+      const roomId = typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
+      if (!roomId) {
+        client.send("invite_status", {
+          roomId: "",
+          valid: false,
+          message: "Missing invite room code.",
+        });
+        return;
+      }
+      const snap = getMatchSnapshot(roomId);
+      if (!snap) {
+        client.send("invite_status", {
+          roomId,
+          valid: false,
+          message: "Invite expired or match no longer exists.",
+        });
+        return;
+      }
+      if (snap.phase !== "waiting") {
+        client.send("invite_status", {
+          roomId,
+          valid: false,
+          message: "This match has already started or finished.",
+        });
+        return;
+      }
+      if (snap.players.length >= snap.maxClients) {
+        client.send("invite_status", {
+          roomId,
+          valid: false,
+          message: "This match is already full (4/4 players).",
+        });
+        return;
+      }
+      client.send("invite_status", {
+        roomId,
+        valid: true,
+        scenario: snap.scenario,
+        playerCount: snap.players.length,
+        maxClients: snap.maxClients,
+        message: `Invite ready (${snap.players.length}/${snap.maxClients} players).`,
+      });
     });
 
     this.onMessage("watch_match", (client: Client, payload: { roomId?: string }) => {
       const roomId = typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
-      const snapshot = roomId ? getMatchSnapshot(roomId) : null;
-
-      if (!snapshot || (snapshot.phase !== "waiting" && snapshot.phase !== "playing")) {
-        this.watchingBySession.delete(client.sessionId);
-        client.send("match_not_found", {
-          roomId,
-          message: "That match is no longer Waiting or In Progress.",
-        });
-        client.send("matches_list", { matches: getActiveMatchSummaries() });
-        return;
-      }
-
-      this.watchingBySession.set(client.sessionId, roomId);
-      client.send("match_snapshot", { snapshot });
+      if (!roomId) return;
+      this.watchedRoomId = roomId;
+      this.sendSnapshotFor(client, roomId);
     });
 
-    this.onMessage("unwatch_match", (client: Client) => {
-      this.watchingBySession.delete(client.sessionId);
-      client.send("matches_list", { matches: getActiveMatchSummaries() });
+    this.onMessage("unwatch_match", () => {
+      this.watchedRoomId = null;
+    });
+
+    this.unsubscribeRegistry = subscribeMatchRegistry((event) => {
+      if (event.type === "list_updated") {
+        this.sendLists();
+        return;
+      }
+      if (event.type === "snapshot" && this.watchedRoomId === event.roomId) {
+        this.broadcast("match_snapshot", { snapshot: event.snapshot });
+        return;
+      }
+      if (event.type === "removed" && this.watchedRoomId === event.roomId) {
+        this.broadcast("match_removed", {
+          roomId: event.roomId,
+          message: "This match has ended or closed.",
+        });
+      }
     });
   }
 
   onJoin(client: Client) {
-    client.send("matches_list", { matches: getActiveMatchSummaries() });
-  }
-
-  onLeave(client: Client) {
-    this.watchingBySession.delete(client.sessionId);
+    this.sendLists(client);
   }
 
   onDispose() {
@@ -87,6 +144,5 @@ export class SpectatorRoom extends Room {
       this.unsubscribeRegistry();
       this.unsubscribeRegistry = null;
     }
-    this.watchingBySession.clear();
   }
 }
