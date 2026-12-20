@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics, Sprite, Text, TextStyle } from "pixi.js";
 import {
+  CHASSIS_OVERLAY_CALIBRATION,
   DEFAULT_HOOD_COLORS,
   DEFAULT_ROOF_COLORS,
   getFacingAngle,
@@ -203,7 +204,6 @@ export function BattleCanvas({
     const selfPlayer = pList.find((p) => p.isSelf);
     const moveRange = selfPlayer?.moveRange ?? 3;
 
-    // Map occupied tiles to their assigned player color so each driver is easy to spot
     const occupantColorByTile = new Map<string, number>();
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
@@ -371,13 +371,14 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: player aura + cached PNG hull + conditional armor skirts + 3-zone accents + weapons
+    // 4. Vehicles: player aura + cached PNG hull + conditional armor skirts + calibrated 3-zone overlays
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
       const cx = p.x * tileSize + tileSize / 2;
       const cy = p.y * tileSize + tileSize / 2;
       const chassis = normalizeChassisCode(p.loadoutCode);
+      const cal = CHASSIS_OVERLAY_CALIBRATION[chassis].board;
       const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
       const fallbackColor = parseHexColor(fallbackHex, 0x3fb950);
 
@@ -410,7 +411,6 @@ export function BattleCanvas({
       const halfWid =
         chassis === "bruiser" ? 11.4 * s : chassis === "scout" ? 8.2 * s : 9.6 * s;
 
-      // Soft player-color under-hull aura + conditional directional armor skirts
       const armorG = new Graphics();
       armorG.ellipse(0, 0, halfLen * 1.05, halfWid * 1.15);
       armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.32 : 0.2 });
@@ -445,33 +445,35 @@ export function BattleCanvas({
       });
 
       const overlayG = new Graphics();
-      const hoodStartX = -halfLen * 0.82;
-      const hoodW = halfLen * 0.68;
-      const hoodH = halfWid * 0.72;
+      const hoodStartX = halfLen * cal.hoodStartRatio;
+      const hoodW = halfLen * cal.hoodWidthRatio;
+      const hoodH = halfWid * cal.hoodHeightRatio;
       overlayG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
-      overlayG.fill({ color: h1, alpha: 0.6 });
+      overlayG.fill({ color: h1, alpha: 0.56 });
       overlayG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h2, alpha: 0.6 });
+      overlayG.fill({ color: h2, alpha: 0.56 });
       overlayG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h3, alpha: 0.6 });
+      overlayG.fill({ color: h3, alpha: 0.56 });
 
-      const roofX = halfLen * 0.06;
-      const roofW = halfLen * 0.56;
-      const roofH = halfWid * 0.66;
+      const roofX = halfLen * cal.roofStartRatio;
+      const roofW = halfLen * cal.roofWidthRatio;
+      const roofH = halfWid * cal.roofHeightRatio;
       overlayG.rect(roofX, -roofH / 2, roofW, roofH / 3);
-      overlayG.fill({ color: r1, alpha: 0.5 });
+      overlayG.fill({ color: r1, alpha: 0.48 });
       overlayG.rect(roofX, -roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r2, alpha: 0.5 });
+      overlayG.fill({ color: r2, alpha: 0.48 });
       overlayG.rect(roofX, roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r3, alpha: 0.5 });
+      overlayG.fill({ color: r3, alpha: 0.48 });
 
       const w1 = p.weaponCode || "mg";
       const w2 = p.weaponSlot2 || "";
+      const wx = halfLen * cal.weaponXRatio;
       if (w2) {
-        drawWeaponMount(overlayG, w1, -0.8 * s, -roofH * 0.65, s * 0.75);
-        drawWeaponMount(overlayG, w2, -0.8 * s, roofH * 0.65, s * 0.75);
+        const wy = halfWid * cal.weaponDualYRatio;
+        drawWeaponMount(overlayG, w1, wx, -wy, s * 0.72);
+        drawWeaponMount(overlayG, w2, wx, wy, s * 0.72);
       } else {
-        drawWeaponMount(overlayG, w1, -0.8 * s, 0, s * 0.85);
+        drawWeaponMount(overlayG, w1, wx, 0, s * 0.8);
       }
       carContainer.addChild(overlayG);
 

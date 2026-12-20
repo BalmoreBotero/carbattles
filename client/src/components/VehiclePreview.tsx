@@ -1,5 +1,6 @@
 import {
   CHASSIS_ASSET_MANIFEST,
+  CHASSIS_OVERLAY_CALIBRATION,
   DEFAULT_HOOD_COLORS,
   DEFAULT_ROOF_COLORS,
   getFacingAngle,
@@ -71,8 +72,7 @@ function WeaponSvg({
 
 /**
  * Shared Garage/HUD preview using the exact same VehicleVisualSpec contract
- * as BattleCanvas. Hull PNGs face left (-X) by default, so armor skirts and
- * weapon mounts match that coordinate frame before facing rotation.
+ * and per-chassis overlay calibration as BattleCanvas.
  */
 export function VehiclePreview({
   spec,
@@ -81,6 +81,7 @@ export function VehiclePreview({
   label,
 }: VehiclePreviewProps) {
   const chassis = normalizeChassisCode(spec.chassisCode);
+  const cal = CHASSIS_OVERLAY_CALIBRATION[chassis].preview;
   const w1 = normalizeWeaponCode(spec.weaponCode);
   const w2 = spec.weaponSlot2 ? normalizeWeaponCode(spec.weaponSlot2) : null;
   const roofColors = normalizeColorTriplet(spec.roofColors, DEFAULT_ROOF_COLORS);
@@ -96,6 +97,9 @@ export function VehiclePreview({
   const backPad = bonusBack > 0 ? Math.min(7, bonusBack * 0.55) : 0;
   const leftPad = bonusLeft > 0 ? Math.min(7, bonusLeft * 0.55) : 0;
   const rightPad = bonusRight > 0 ? Math.min(7, bonusRight * 0.55) : 0;
+
+  const hoodBandH = cal.hood.height / 3;
+  const roofBandH = cal.roof.height / 3;
 
   return (
     <div
@@ -151,10 +155,10 @@ export function VehiclePreview({
           {/* Softened directional armor accents ONLY when bonus*Armor > 0 */}
           {frontPad > 0 && (
             <rect
-              x={26 - frontPad}
-              y={32}
+              x={22 - frontPad}
+              y={34}
               width={frontPad}
-              height={64}
+              height={60}
               rx={2}
               fill="#d29922"
               opacity={0.48}
@@ -162,10 +166,10 @@ export function VehiclePreview({
           )}
           {backPad > 0 && (
             <rect
-              x={102}
-              y={32}
+              x={106}
+              y={34}
               width={backPad}
-              height={64}
+              height={60}
               rx={2}
               fill="#d29922"
               opacity={0.42}
@@ -173,9 +177,9 @@ export function VehiclePreview({
           )}
           {leftPad > 0 && (
             <rect
-              x={32}
-              y={26 - leftPad}
-              width={64}
+              x={34}
+              y={22 - leftPad}
+              width={60}
               height={leftPad}
               rx={2}
               fill="#d29922"
@@ -184,9 +188,9 @@ export function VehiclePreview({
           )}
           {rightPad > 0 && (
             <rect
-              x={32}
-              y={102}
-              width={64}
+              x={34}
+              y={106}
+              width={60}
               height={rightPad}
               rx={2}
               fill="#d29922"
@@ -194,22 +198,84 @@ export function VehiclePreview({
             />
           )}
 
-          <g opacity={0.72}>
-            <rect x={36} y={54} width={22} height={6} rx={1} fill={hoodColors[0]} />
-            <rect x={36} y={61} width={22} height={6} rx={1} fill={hoodColors[1]} />
-            <rect x={36} y={68} width={22} height={6} rx={1} fill={hoodColors[2]} />
-            <rect x={72} y={55} width={20} height={5.3} rx={1} fill={roofColors[0]} />
-            <rect x={72} y={61.3} width={20} height={5.3} rx={1} fill={roofColors[1]} />
-            <rect x={72} y={67.6} width={20} height={5.3} rx={1} fill={roofColors[2]} />
+          {/* Calibrated 3-zone hood overlay */}
+          <g opacity={0.58}>
+            <rect
+              x={cal.hood.x}
+              y={cal.hood.y}
+              width={cal.hood.width}
+              height={hoodBandH}
+              rx={cal.hood.rx}
+              fill={hoodColors[0]}
+            />
+            <rect
+              x={cal.hood.x}
+              y={cal.hood.y + hoodBandH}
+              width={cal.hood.width}
+              height={hoodBandH}
+              rx={cal.hood.rx}
+              fill={hoodColors[1]}
+            />
+            <rect
+              x={cal.hood.x}
+              y={cal.hood.y + hoodBandH * 2}
+              width={cal.hood.width}
+              height={hoodBandH}
+              rx={cal.hood.rx}
+              fill={hoodColors[2]}
+            />
+          </g>
+
+          {/* Calibrated 3-zone roof/rear-deck overlay */}
+          <g opacity={0.54}>
+            <rect
+              x={cal.roof.x}
+              y={cal.roof.y}
+              width={cal.roof.width}
+              height={roofBandH}
+              rx={cal.roof.rx}
+              fill={roofColors[0]}
+            />
+            <rect
+              x={cal.roof.x}
+              y={cal.roof.y + roofBandH}
+              width={cal.roof.width}
+              height={roofBandH}
+              rx={cal.roof.rx}
+              fill={roofColors[1]}
+            />
+            <rect
+              x={cal.roof.x}
+              y={cal.roof.y + roofBandH * 2}
+              width={cal.roof.width}
+              height={roofBandH}
+              rx={cal.roof.rx}
+              fill={roofColors[2]}
+            />
           </g>
 
           {w2 ? (
             <>
-              <WeaponSvg weapon={w1} x={64} y={48} scale={0.75} />
-              <WeaponSvg weapon={w2} x={64} y={80} scale={0.75} />
+              <WeaponSvg
+                weapon={w1}
+                x={cal.weaponDual.top.x}
+                y={cal.weaponDual.top.y}
+                scale={cal.weaponDual.top.scale}
+              />
+              <WeaponSvg
+                weapon={w2}
+                x={cal.weaponDual.bottom.x}
+                y={cal.weaponDual.bottom.y}
+                scale={cal.weaponDual.bottom.scale}
+              />
             </>
           ) : (
-            <WeaponSvg weapon={w1} x={64} y={64} scale={0.85} />
+            <WeaponSvg
+              weapon={w1}
+              x={cal.weaponSingle.x}
+              y={cal.weaponSingle.y}
+              scale={cal.weaponSingle.scale}
+            />
           )}
         </svg>
       </div>

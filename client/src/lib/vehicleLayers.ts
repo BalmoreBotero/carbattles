@@ -20,6 +20,30 @@ export interface VehicleVisualSpec {
   bonusRightArmor?: number | null;
 }
 
+export interface ChassisOverlayCalibration {
+  /** Preview SVG (128x128 viewBox) normalized coordinates */
+  preview: {
+    hood: { x: number; y: number; width: number; height: number; rx: number };
+    roof: { x: number; y: number; width: number; height: number; rx: number };
+    weaponSingle: { x: number; y: number; scale: number };
+    weaponDual: {
+      top: { x: number; y: number; scale: number };
+      bottom: { x: number; y: number; scale: number };
+    };
+  };
+  /** BattleCanvas local container ratios relative to halfLen / halfWid */
+  board: {
+    hoodStartRatio: number;
+    hoodWidthRatio: number;
+    hoodHeightRatio: number;
+    roofStartRatio: number;
+    roofWidthRatio: number;
+    roofHeightRatio: number;
+    weaponXRatio: number;
+    weaponDualYRatio: number;
+  };
+}
+
 export const DEFAULT_ROOF_COLORS: [string, string, string] = [
   "#3fb950",
   "#2ea043",
@@ -36,6 +60,77 @@ export const CHASSIS_ASSET_MANIFEST: Record<ChassisCode, string> = {
   interceptor: interceptorHullUrl,
   bruiser: bruiserHullUrl,
   scout: scoutHullUrl,
+};
+
+/**
+ * Calibrated for left-facing (-X) hulls inside a 128x128 square frame.
+ * `interceptor` is tuned to match the muscle coupe hood/cabin proportions;
+ * `bruiser` and `scout` keep dedicated entries for the next tuning pass.
+ */
+export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCalibration> = {
+  interceptor: {
+    preview: {
+      hood: { x: 24, y: 49, width: 32, height: 30, rx: 3 },
+      roof: { x: 74, y: 50, width: 25, height: 28, rx: 3 },
+      weaponSingle: { x: 64, y: 64, scale: 0.72 },
+      weaponDual: {
+        top: { x: 64, y: 47, scale: 0.65 },
+        bottom: { x: 64, y: 81, scale: 0.65 },
+      },
+    },
+    board: {
+      hoodStartRatio: -0.84,
+      hoodWidthRatio: 0.64,
+      hoodHeightRatio: 0.78,
+      roofStartRatio: 0.24,
+      roofWidthRatio: 0.52,
+      roofHeightRatio: 0.72,
+      weaponXRatio: 0.04,
+      weaponDualYRatio: 0.42,
+    },
+  },
+  bruiser: {
+    preview: {
+      hood: { x: 22, y: 47, width: 34, height: 34, rx: 2 },
+      roof: { x: 72, y: 48, width: 28, height: 32, rx: 2 },
+      weaponSingle: { x: 64, y: 64, scale: 0.78 },
+      weaponDual: {
+        top: { x: 64, y: 46, scale: 0.68 },
+        bottom: { x: 64, y: 82, scale: 0.68 },
+      },
+    },
+    board: {
+      hoodStartRatio: -0.86,
+      hoodWidthRatio: 0.68,
+      hoodHeightRatio: 0.82,
+      roofStartRatio: 0.22,
+      roofWidthRatio: 0.58,
+      roofHeightRatio: 0.78,
+      weaponXRatio: 0.02,
+      weaponDualYRatio: 0.44,
+    },
+  },
+  scout: {
+    preview: {
+      hood: { x: 26, y: 51, width: 28, height: 26, rx: 3 },
+      roof: { x: 72, y: 51, width: 26, height: 26, rx: 4 },
+      weaponSingle: { x: 64, y: 64, scale: 0.72 },
+      weaponDual: {
+        top: { x: 64, y: 49, scale: 0.64 },
+        bottom: { x: 64, y: 79, scale: 0.64 },
+      },
+    },
+    board: {
+      hoodStartRatio: -0.8,
+      hoodWidthRatio: 0.58,
+      hoodHeightRatio: 0.7,
+      roofStartRatio: 0.2,
+      roofWidthRatio: 0.56,
+      roofHeightRatio: 0.7,
+      weaponXRatio: 0.03,
+      weaponDualYRatio: 0.4,
+    },
+  },
 };
 
 export function normalizeChassisCode(raw?: string | null): ChassisCode {
