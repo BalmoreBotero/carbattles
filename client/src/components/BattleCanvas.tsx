@@ -197,6 +197,7 @@ export function BattleCanvas({
     const selfPlayer = pList.find((p) => p.isSelf);
     const moveRange = selfPlayer?.moveRange ?? 3;
 
+    // 1. Alternating shaded grid tiles + subtle reachability highlights + textured obstacles
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const isBlocked = obsList.some((o) => o.x === x && o.y === y);
@@ -206,20 +207,34 @@ export function BattleCanvas({
           : 999;
         const isReachable =
           moveEnabled && !isBlocked && !isOccupied && dist >= 1 && dist <= moveRange;
+        const isAlt = (x + y) % 2 === 1;
 
         const tile = new Graphics();
-        tile.rect(x * tileSize, y * tileSize, tileSize - 1, tileSize - 1);
+        tile.rect(x * tileSize, y * tileSize, tileSize, tileSize);
+
         if (isBlocked) {
-          tile.fill({ color: 0x30363d });
+          tile.fill({ color: 0x262c36 });
+          tile.stroke({ color: 0x484f58, width: 1 });
+          const pad = Math.max(4, Math.floor(tileSize * 0.14));
+          tile.roundRect(
+            x * tileSize + pad,
+            y * tileSize + pad,
+            tileSize - pad * 2,
+            tileSize - pad * 2,
+            4
+          );
+          tile.fill({ color: 0x3b4350 });
+          tile.stroke({ color: 0x6e7681, width: 1 });
+          tile.moveTo(x * tileSize + pad + 2, y * tileSize + tileSize - pad - 2);
+          tile.lineTo(x * tileSize + tileSize - pad - 2, y * tileSize + pad + 2);
+          tile.stroke({ color: 0x161b22, width: 1.5, alpha: 0.7 });
         } else if (isReachable) {
-          tile.fill({ color: 0x1f4e78 });
+          tile.fill({ color: isAlt ? 0x1d3b59 : 0x17314b, alpha: 0.95 });
+          tile.stroke({ color: 0x58a6ff, width: 1, alpha: 0.55 });
         } else {
-          tile.fill({ color: 0x161b22 });
+          tile.fill({ color: isAlt ? 0x161b24 : 0x12161e });
+          tile.stroke({ color: 0x212834, width: 1 });
         }
-        tile.stroke({
-          color: isReachable ? 0x58a6ff : 0x21262d,
-          width: isReachable ? 1.5 : 1,
-        });
 
         if (!isBlocked) {
           tile.eventMode = "static";
@@ -230,30 +245,88 @@ export function BattleCanvas({
       }
     }
 
+    // 2. Center capture zone outline
     const zone = new Graphics();
     zone.rect(3 * tileSize, 3 * tileSize, 4 * tileSize, 4 * tileSize);
-    zone.stroke({ color: 0xd29922, width: 1.5, alpha: 0.45 });
+    zone.stroke({ color: 0xd29922, width: 1.5, alpha: 0.35 });
     app.stage.addChild(zone);
 
+    // 3. Compass markers (N, E, S, W)
+    const compassStyle = new TextStyle({
+      fontSize: Math.max(10, Math.floor(tileSize * 0.24)),
+      fill: 0x8b949e,
+      fontWeight: "bold",
+    });
+    const north = new Text({ text: "N", style: compassStyle });
+    north.position.set(boardWidth / 2 - north.width / 2, 3);
+    const south = new Text({ text: "S", style: compassStyle });
+    south.position.set(boardWidth / 2 - south.width / 2, boardHeight - south.height - 3);
+    const west = new Text({ text: "W", style: compassStyle });
+    west.position.set(4, boardHeight / 2 - west.height / 2);
+    const east = new Text({ text: "E", style: compassStyle });
+    east.position.set(boardWidth - east.width - 4, boardHeight / 2 - east.height / 2);
+    app.stage.addChild(north, south, west, east);
+
+    // 4. Detailed hazard tiles (OIL, SPIKES, BOOST + badge labels)
     for (const h of hazList) {
+      const tx = h.x * tileSize;
+      const ty = h.y * tileSize;
+      const cx = tx + tileSize / 2;
+      const cy = ty + tileSize / 2;
       const hg = new Graphics();
-      const cx = h.x * tileSize + tileSize / 2;
-      const cy = h.y * tileSize + tileSize / 2;
-      const r = Math.max(5, tileSize * 0.24);
+
       if (h.kind === "oil") {
-        hg.circle(cx, cy, r);
-        hg.fill({ color: 0x0b0f17, alpha: 0.9 });
+        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
+        hg.fill({ color: 0x241d12, alpha: 0.92 });
+        hg.stroke({ color: 0x9e6a03, width: 1 });
+        hg.ellipse(cx, cy - 2, tileSize * 0.26, tileSize * 0.14);
+        hg.fill({ color: 0x0b0f17 });
         hg.stroke({ color: 0x484f58, width: 1 });
       } else if (h.kind === "spikes") {
-        hg.poly([cx, cy - r, cx + r, cy + r, cx - r, cy + r]);
-        hg.fill({ color: 0xda3633, alpha: 0.85 });
+        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
+        hg.fill({ color: 0x381619, alpha: 0.92 });
+        hg.stroke({ color: 0xda3633, width: 1 });
+        const triW = Math.max(4, tileSize * 0.14);
+        const triH = Math.max(5, tileSize * 0.18);
+        for (const offset of [-triW * 1.4, 0, triW * 1.4]) {
+          hg.poly([
+            cx + offset,
+            cy - triH * 0.85,
+            cx + offset + triW * 0.65,
+            cy + triH * 0.35,
+            cx + offset - triW * 0.65,
+            cy + triH * 0.35,
+          ]);
+          hg.fill({ color: 0xff7b72 });
+        }
       } else {
-        hg.poly([cx - r * 0.6, cy - r * 0.7, cx + r * 0.8, cy, cx - r * 0.6, cy + r * 0.7]);
-        hg.fill({ color: 0x2ea043, alpha: 0.85 });
+        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
+        hg.fill({ color: 0x132f21, alpha: 0.92 });
+        hg.stroke({ color: 0x2ea043, width: 1 });
+        const ch = Math.max(5, tileSize * 0.16);
+        hg.moveTo(cx - ch, cy + 1);
+        hg.lineTo(cx, cy - ch + 1);
+        hg.lineTo(cx + ch, cy + 1);
+        hg.stroke({ color: 0x7ee787, width: 2 });
       }
       app.stage.addChild(hg);
+
+      const labelText = h.kind === "oil" ? "OIL" : h.kind === "spikes" ? "SPIKES" : "BOOST";
+      const labelColor =
+        h.kind === "oil" ? 0xf2cc60 : h.kind === "spikes" ? 0xffa198 : 0x7ee787;
+      const hLabel = new Text({
+        text: labelText,
+        style: new TextStyle({
+          fontSize: Math.max(7, Math.floor(tileSize * 0.17)),
+          fill: labelColor,
+          fontWeight: "bold",
+        }),
+      });
+      hLabel.position.set(cx - hLabel.width / 2, ty + tileSize - hLabel.height - 2);
+      app.stage.addChild(hLabel);
     }
 
+    // 5. Phase D2 Vehicles: distinct chassis silhouettes, 3-zone hood & roof, armor thickness, dual weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -319,11 +392,16 @@ export function BattleCanvas({
         carContainer.fill({ color: 0x1f242c });
       } else if (chassis === "scout") {
         carContainer.poly([
-          -halfLen, -halfWid * 0.88,
-          halfLen * 0.3, -halfWid,
-          halfLen, 0,
-          halfLen * 0.3, halfWid,
-          -halfLen, halfWid * 0.88,
+          -halfLen,
+          -halfWid * 0.88,
+          halfLen * 0.3,
+          -halfWid,
+          halfLen,
+          0,
+          halfLen * 0.3,
+          halfWid,
+          -halfLen,
+          halfWid * 0.88,
         ]);
         carContainer.fill({ color: 0x1f242c });
       } else {
@@ -369,16 +447,40 @@ export function BattleCanvas({
 
       app.stage.addChild(carContainer);
 
-      const hpText = new Text({
-        text: `${p.hp}`,
+      // 6. Floating driver name + facing + HP badge above vehicle (clamped to board edges)
+      const shortName = p.username.split("@")[0].slice(0, 10);
+      const badgeLabel = `${shortName} [${p.facing || "E"}] ${p.hp}`;
+      const badgeText = new Text({
+        text: badgeLabel,
         style: new TextStyle({
-          fontSize: Math.max(9, Math.floor(tileSize * 0.23)),
-          fill: 0xf0f6fc,
+          fontSize: Math.max(8, Math.floor(tileSize * 0.2)),
+          fill: p.isSelf ? 0x7ee787 : 0xf0f6fc,
           fontWeight: "bold",
         }),
       });
-      hpText.position.set(p.x * tileSize + 2, p.y * tileSize + 1);
-      app.stage.addChild(hpText);
+      const badgePadX = 4;
+      const badgeW = badgeText.width + badgePadX * 2;
+      const badgeH = badgeText.height + 2;
+      const badgeX = Math.max(
+        2,
+        Math.min(boardWidth - badgeW - 2, cx - badgeW / 2)
+      );
+      const badgeY = Math.max(
+        2,
+        Math.min(boardHeight - badgeH - 2, p.y * tileSize - badgeH - 2)
+      );
+
+      const badgeBg = new Graphics();
+      badgeBg.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+      badgeBg.fill({ color: 0x0d1117, alpha: 0.92 });
+      badgeBg.stroke({
+        color: p.isSelf ? 0x3fb950 : p.isActive ? 0xf0a52a : 0x484f58,
+        width: 1,
+      });
+      app.stage.addChild(badgeBg);
+
+      badgeText.position.set(badgeX + badgePadX, badgeY + 1);
+      app.stage.addChild(badgeText);
     });
   };
 
