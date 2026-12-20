@@ -796,7 +796,7 @@ export function App() {
       targetSessionId: enemy.sessionId,
       prevHp: enemy.hp,
       prevArmorTotal: getTotalArmor(enemy),
-      prevTireHp: enemy.tireHp,
+      prevTireHp: enemy.tireHp ?? 20,
       sawDamage: false,
       damageAmount: null,
       logVerdict: null,
@@ -906,7 +906,22 @@ export function App() {
             username: p.username,
             loadoutCode: p.loadoutCode || "interceptor",
             weaponCode: p.weaponCode || "mg",
+            weaponSlot2: p.weaponSlot2 || "",
             maxWeaponRange: p.maxWeaponRange ?? 3,
+            roofColors: [
+              p.roofColor1 || "#3fb950",
+              p.roofColor2 || "#2ea043",
+              p.roofColor3 || "#1b3f36",
+            ],
+            hoodColors: [
+              p.hoodColor1 || "#3fb950",
+              p.hoodColor2 || "#58a6ff",
+              p.hoodColor3 || "#11161d",
+            ],
+            bonusFrontArmor: p.bonusFrontArmor ?? 0,
+            bonusBackArmor: p.bonusBackArmor ?? 0,
+            bonusRightArmor: p.bonusRightArmor ?? 0,
+            bonusLeftArmor: p.bonusLeftArmor ?? 0,
             lastTerrain: p.lastTerrain || "none",
             facing: p.facing || "E",
             crashStatus: p.crashStatus || "none",
@@ -964,7 +979,7 @@ export function App() {
           if (targetInList) {
             const hpLoss = Math.max(0, pending.prevHp - targetInList.hp);
             const armorLoss = Math.max(0, pending.prevArmorTotal - getTotalArmor(targetInList));
-            const tireLoss = Math.max(0, pending.prevTireHp - targetInList.tireHp);
+            const tireLoss = Math.max(0, pending.prevTireHp - (targetInList.tireHp ?? 20));
             if (hpLoss > 0 || armorLoss > 0 || tireLoss > 0 || targetInList.eliminated) {
               pending.sawDamage = true;
               const stateDmg = hpLoss > 0 ? hpLoss : armorLoss > 0 ? armorLoss : tireLoss;
@@ -1231,7 +1246,9 @@ export function App() {
     !selfPlayer.hasAttacked &&
     hasEnemyInRange;
   const noActionsLeft = isMyTurn && !moveAvailable && !attackAvailable;
-  const atMaxSpeed = Boolean(selfPlayer && selfPlayer.speed >= selfPlayer.maxSpeed);
+  const atMaxSpeed = Boolean(
+    selfPlayer && (selfPlayer.speed ?? 0) >= (selfPlayer.maxSpeed ?? 80)
+  );
   const dropAmmo = selfPlayer?.dropAmmo ?? 0;
   const showPostGameButtons = phase === "finished" || disconnected;
 
@@ -1243,7 +1260,8 @@ export function App() {
   }
   if (selfPlayer) {
     let dmgMod = 0;
-    if (selfPlayer.tiresBlown > 0) dmgMod -= selfPlayer.tiresBlown;
+    const tiresBlown = selfPlayer.tiresBlown ?? 0;
+    if (tiresBlown > 0) dmgMod -= tiresBlown;
     if (selfPlayer.hp < Math.ceil(selfPlayer.maxHp * 0.5)) dmgMod -= 1;
     if (dmgMod !== 0) previewMods.push({ label: "dmg", value: dmgMod });
     if (selfPlayer.lastTerrain === "oil") previewMods.push({ label: "oil", value: -2 });
@@ -1256,7 +1274,7 @@ export function App() {
     players.find((p) => p.sessionId === winnerSessionId)?.username ||
     "Driver";
   const tireColor = selfPlayer
-    ? getConditionColor(selfPlayer.tireHp, selfPlayer.maxTireHp)
+    ? getConditionColor(selfPlayer.tireHp ?? 20, selfPlayer.maxTireHp ?? 20)
     : getConditionColor(20, 20);
 
   const renderHitMissBadge = (targetSessionId: string) => {
@@ -1763,10 +1781,10 @@ export function App() {
                     <strong style={{ color: "#7ee787", fontSize: 12 }}>{selfPlayer.hp} HP</strong>
                   </div>
                   <div style={{ color: "#c9d1d9" }}>
-                    Spd: {selfPlayer.speed}/{selfPlayer.maxSpeed} | HS: {selfPlayer.handlingStatus}/{selfPlayer.handlingClass}
+                    Spd: {selfPlayer.speed ?? 20}/{selfPlayer.maxSpeed ?? 80} | HS: {selfPlayer.handlingStatus ?? 3}/{selfPlayer.handlingClass ?? 3}
                   </div>
                   <div style={{ color: "#c9d1d9" }}>
-                    Tires: <strong style={{ color: tireColor.text }}>{selfPlayer.tireHp}/{selfPlayer.maxTireHp}</strong> | Pts: {selfPlayer.score}
+                    Tires: <strong style={{ color: tireColor.text }}>{selfPlayer.tireHp ?? 20}/{selfPlayer.maxTireHp ?? 20}</strong> | Pts: {selfPlayer.score ?? 0}
                   </div>
                   <div style={{ fontSize: 11, color: "#8b949e" }}>
                     Mod: <strong>{previewMods.length > 0 ? formatSigned(totalModValue) : "0"}</strong>

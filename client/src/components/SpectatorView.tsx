@@ -18,6 +18,21 @@ const WEAPON_SHORT_NAMES: Record<string, string> = {
   rocket: "Rocket",
 };
 
+const DEFAULT_ROOF_COLORS: [string, string, string] = ["#3fb950", "#2ea043", "#1b3f36"];
+const DEFAULT_HOOD_COLORS: [string, string, string] = ["#3fb950", "#58a6ff", "#11161d"];
+
+function normalizeColorTriplet(
+  raw: unknown,
+  fallback: [string, string, string]
+): [string, string, string] {
+  if (!Array.isArray(raw) || raw.length !== 3) return fallback;
+  const hexRegex = /^#[0-9a-fA-F]{6}$/;
+  const out = raw.map((c, idx) =>
+    typeof c === "string" && hexRegex.test(c) ? c : fallback[idx]
+  );
+  return [out[0], out[1], out[2]];
+}
+
 interface SpectatorPlayerSummary {
   username: string;
   wins?: number;
@@ -163,7 +178,61 @@ export function SpectatorView({ backLabel, onBack }: Props) {
         if (!mountedRef.current || !payload?.snapshot) return;
         if (selectedRoomIdRef.current === payload.snapshot.roomId) {
           setNotice("");
-          setSnapshot(payload.snapshot);
+          const rawSnap = payload.snapshot;
+          const normalizedPlayers: SpectatorArenaPlayer[] = (rawSnap.players || []).map(
+            (p: any, idx: number) => ({
+              sessionId: p.sessionId,
+              username: p.username,
+              wins: p.wins ?? 0,
+              loadoutCode: p.loadoutCode || "interceptor",
+              weaponCode: p.weaponCode || "mg",
+              weaponSlot2: p.weaponSlot2 || "",
+              maxWeaponRange: p.maxWeaponRange ?? 3,
+              roofColors: normalizeColorTriplet(p.roofColors, DEFAULT_ROOF_COLORS),
+              hoodColors: normalizeColorTriplet(p.hoodColors, DEFAULT_HOOD_COLORS),
+              bonusFrontArmor: p.bonusFrontArmor ?? 0,
+              bonusBackArmor: p.bonusBackArmor ?? 0,
+              bonusRightArmor: p.bonusRightArmor ?? 0,
+              bonusLeftArmor: p.bonusLeftArmor ?? 0,
+              lastTerrain: p.lastTerrain || "none",
+              facing: (p.facing as "N" | "E" | "S" | "W") || "E",
+              crashStatus: p.crashStatus || "none",
+              score: p.score ?? 0,
+              x: p.x,
+              y: p.y,
+              speed: p.speed ?? 20,
+              maxSpeed: p.maxSpeed ?? 80,
+              handlingClass: p.handlingClass ?? 3,
+              handlingStatus: p.handlingStatus ?? 3,
+              hp: p.hp,
+              maxHp: p.maxHp,
+              moveRange: p.moveRange ?? 3,
+              tireHp: p.tireHp ?? 20,
+              maxTireHp: p.maxTireHp ?? 20,
+              tiresBlown: p.tiresBlown ?? 0,
+              dropAmmo: p.dropAmmo ?? 0,
+              frontArmor: p.frontArmor ?? 15,
+              backArmor: p.backArmor ?? 5,
+              rightArmor: p.rightArmor ?? 10,
+              leftArmor: p.leftArmor ?? 10,
+              topArmor: p.topArmor ?? 5,
+              underArmor: p.underArmor ?? 5,
+              maxFrontArmor: p.maxFrontArmor ?? p.frontArmor ?? 15,
+              maxBackArmor: p.maxBackArmor ?? p.backArmor ?? 5,
+              maxRightArmor: p.maxRightArmor ?? p.rightArmor ?? 10,
+              maxLeftArmor: p.maxLeftArmor ?? p.leftArmor ?? 10,
+              maxTopArmor: p.maxTopArmor ?? p.topArmor ?? 5,
+              maxUnderArmor: p.maxUnderArmor ?? p.underArmor ?? 5,
+              hasMoved: Boolean(p.hasMoved),
+              hasAttacked: Boolean(p.hasAttacked),
+              hasDropped: Boolean(p.hasDropped),
+              eliminated: Boolean(p.eliminated),
+              isActive: Boolean(p.isActive),
+              isSelf: false,
+              color: VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length],
+            })
+          );
+          setSnapshot({ ...rawSnap, players: normalizedPlayers });
         }
       });
 
@@ -674,7 +743,8 @@ export function SpectatorView({ backLabel, onBack }: Props) {
 
               {snapshot.players.map((p, idx) => {
                 const color = VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
-                const weapon = WEAPON_SHORT_NAMES[p.weaponCode] || p.weaponCode.toUpperCase();
+                const weaponKey = (p.weaponCode || "mg").toLowerCase();
+                const weapon = WEAPON_SHORT_NAMES[weaponKey] || weaponKey.toUpperCase();
                 return (
                   <div
                     key={p.sessionId}
@@ -738,7 +808,7 @@ export function SpectatorView({ backLabel, onBack }: Props) {
                     >
                       {p.eliminated
                         ? "Eliminated"
-                        : `${p.hp}HP | ${weapon} | ${p.speed}mph | ${p.score}pt`}
+                        : `${p.hp}HP | ${weapon} | ${p.speed ?? 20}mph | ${p.score ?? 0}pt`}
                     </div>
                   </div>
                 );

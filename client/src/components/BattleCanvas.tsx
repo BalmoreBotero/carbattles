@@ -1,31 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Application, Graphics, Text } from "pixi.js";
-
-export const VEHICLE_PALETTE = ["#3fb950", "#f85149", "#58a6ff", "#d29922"];
+import { useEffect, useRef } from "react";
+import { Application, Graphics, Text, TextStyle } from "pixi.js";
 
 export interface ArenaPlayerView {
   sessionId: string;
   username: string;
-  loadoutCode: string;
-  weaponCode: string;
-  maxWeaponRange: number;
-  lastTerrain: string;
-  facing: string;
-  crashStatus: string;
-  score: number;
+  wins?: number;
+  loadoutCode?: string;
+  weaponCode?: string;
+  weaponSlot2?: string;
+  maxWeaponRange?: number;
+  roofColors?: [string, string, string];
+  hoodColors?: [string, string, string];
+  bonusFrontArmor?: number;
+  bonusBackArmor?: number;
+  bonusRightArmor?: number;
+  bonusLeftArmor?: number;
+  lastTerrain?: string;
+  facing?: "N" | "E" | "S" | "W";
+  crashStatus?: string;
+  score?: number;
   x: number;
   y: number;
-  speed: number;
-  maxSpeed: number;
-  handlingClass: number;
-  handlingStatus: number;
+  speed?: number;
+  maxSpeed?: number;
+  handlingClass?: number;
+  handlingStatus?: number;
   hp: number;
   maxHp: number;
-  moveRange: number;
-  tireHp: number;
-  maxTireHp: number;
-  tiresBlown: number;
-  dropAmmo: number;
+  moveRange?: number;
+  tireHp?: number;
+  maxTireHp?: number;
+  tiresBlown?: number;
+  dropAmmo?: number;
   frontArmor: number;
   backArmor: number;
   rightArmor: number;
@@ -38,9 +44,9 @@ export interface ArenaPlayerView {
   maxLeftArmor: number;
   maxTopArmor: number;
   maxUnderArmor: number;
-  hasMoved: boolean;
-  hasAttacked: boolean;
-  hasDropped: boolean;
+  hasMoved?: boolean;
+  hasAttacked?: boolean;
+  hasDropped?: boolean;
   eliminated: boolean;
   isActive: boolean;
   isSelf: boolean;
@@ -61,515 +67,376 @@ export interface ArenaHazardView {
 interface Props {
   gridWidth: number;
   gridHeight: number;
-  maxBoardPx?: number;
   obstacles: ArenaObstacleView[];
-  hazards: ArenaHazardView[];
+  hazards?: ArenaHazardView[];
   players: ArenaPlayerView[];
   canMove: boolean;
   onTileClick: (x: number, y: number) => void;
 }
 
+export const VEHICLE_PALETTE = [
+  "#3fb950",
+  "#f85149",
+  "#58a6ff",
+  "#d29922",
+  "#bc8cff",
+  "#39d353",
+];
+
+const DEFAULT_ROOF: [string, string, string] = ["#3fb950", "#2ea043", "#1b3f36"];
+const DEFAULT_HOOD: [string, string, string] = ["#3fb950", "#58a6ff", "#11161d"];
+
+function parseHexColor(hex: string | undefined, fallback: number): number {
+  if (!hex || typeof hex !== "string") return fallback;
+  const cleaned = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return fallback;
+  return Number.parseInt(cleaned, 16);
+}
+
+function getFacingAngle(facing: string | undefined): number {
+  switch (facing) {
+    case "N":
+      return -Math.PI / 2;
+    case "S":
+      return Math.PI / 2;
+    case "W":
+      return Math.PI;
+    case "E":
+    default:
+      return 0;
+  }
+}
+
+function drawWeaponMount(
+  g: Graphics,
+  weaponCode: string,
+  cx: number,
+  cy: number,
+  scale: number
+) {
+  const code = (weaponCode || "mg").toLowerCase();
+  if (code === "rocket") {
+    g.roundRect(cx - 5.2 * scale, cy - 4.2 * scale, 10.4 * scale, 8.4 * scale, 2 * scale);
+    g.fill({ color: 0x2b313a });
+    g.stroke({ color: 0xf0a52a, width: Math.max(1, 1.2 * scale) });
+    g.circle(cx + 4.8 * scale, cy - 2.1 * scale, Math.max(1.2, 1.5 * scale));
+    g.circle(cx + 4.8 * scale, cy + 2.1 * scale, Math.max(1.2, 1.5 * scale));
+    g.fill({ color: 0xff7b72 });
+  } else if (code === "autocannon") {
+    g.roundRect(cx - 4.6 * scale, cy - 3.6 * scale, 7.2 * scale, 7.2 * scale, 1.5 * scale);
+    g.fill({ color: 0x30363d });
+    g.stroke({ color: 0xd29922, width: Math.max(1, 1.2 * scale) });
+    g.rect(cx + 2 * scale, cy - 2.7 * scale, 8.8 * scale, 1.9 * scale);
+    g.rect(cx + 2 * scale, cy + 0.8 * scale, 8.8 * scale, 1.9 * scale);
+    g.fill({ color: 0xc9d1d9 });
+  } else {
+    g.roundRect(cx - 3.6 * scale, cy - 2.5 * scale, 5.6 * scale, 5 * scale, 1 * scale);
+    g.fill({ color: 0x484f58 });
+    g.rect(cx + 2 * scale, cy - 1 * scale, 6.2 * scale, 2 * scale);
+    g.fill({ color: 0xe6edf3 });
+  }
+}
+
 export function BattleCanvas({
   gridWidth,
   gridHeight,
-  maxBoardPx = 680,
   obstacles,
-  hazards,
+  hazards = [],
   players,
   canMove,
   onTileClick,
 }: Props) {
-  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const appRef = useRef<Application | null>(null);
-  const layerRef = useRef<Graphics | null>(null);
-  const labelsRef = useRef<Text[]>([]);
-  const canMoveRef = useRef<boolean>(canMove);
-  const onTileClickRef = useRef<(x: number, y: number) => void>(onTileClick);
-  const [canvasReady, setCanvasReady] = useState(false);
-  const [tileSize, setTileSize] = useState<number>(36);
+  const readyRef = useRef<boolean>(false);
+  const callbackRef = useRef(onTileClick);
+  callbackRef.current = onTileClick;
 
-  canMoveRef.current = canMove;
-  onTileClickRef.current = onTileClick;
+  const latestPropsRef = useRef({
+    gridWidth,
+    gridHeight,
+    obstacles,
+    hazards,
+    players,
+    canMove,
+  });
+  latestPropsRef.current = {
+    gridWidth,
+    gridHeight,
+    obstacles,
+    hazards,
+    players,
+    canMove,
+  };
 
-  // 3-tier responsive board sizing: mobile (<600px), portrait tablet (600-839px), desktop/landscape (>=840px)
-  useEffect(() => {
-    const el = wrapperRef.current;
-    if (!el) return;
+  const renderBoard = () => {
+    const app = appRef.current;
+    const container = containerRef.current;
+    if (!app || !readyRef.current || !container) return;
 
-    const updateSize = () => {
-      const availableWidth = el.clientWidth;
-      if (availableWidth <= 0) return;
+    const {
+      gridWidth: gw,
+      gridHeight: gh,
+      obstacles: obsList,
+      hazards: hazList,
+      players: pList,
+      canMove: moveEnabled,
+    } = latestPropsRef.current;
 
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
+    const availWidth = Math.max(240, container.clientWidth || 360);
+    const tileSize = Math.max(24, Math.floor(availWidth / gw));
+    const boardWidth = tileSize * gw;
+    const boardHeight = tileSize * gh;
 
-      let capPx: number;
-      let heightRatio: number;
-      let minBoardPx: number;
+    if (app.renderer.width !== boardWidth || app.renderer.height !== boardHeight) {
+      app.renderer.resize(boardWidth, boardHeight);
+    }
 
-      if (vw >= 840) {
-        capPx = maxBoardPx;
-        heightRatio = 0.78;
-        minBoardPx = 360;
-      } else if (vw >= 600) {
-        capPx = Math.min(maxBoardPx, 480);
-        heightRatio = 0.46;
-        minBoardPx = 300;
+    app.stage.removeChildren();
+
+    const selfPlayer = pList.find((p) => p.isSelf);
+    const moveRange = selfPlayer?.moveRange ?? 3;
+
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const isBlocked = obsList.some((o) => o.x === x && o.y === y);
+        const isOccupied = pList.some((p) => !p.eliminated && p.x === x && p.y === y);
+        const dist = selfPlayer
+          ? Math.abs(x - selfPlayer.x) + Math.abs(y - selfPlayer.y)
+          : 999;
+        const isReachable =
+          moveEnabled && !isBlocked && !isOccupied && dist >= 1 && dist <= moveRange;
+
+        const tile = new Graphics();
+        tile.rect(x * tileSize, y * tileSize, tileSize - 1, tileSize - 1);
+        if (isBlocked) {
+          tile.fill({ color: 0x30363d });
+        } else if (isReachable) {
+          tile.fill({ color: 0x1f4e78 });
+        } else {
+          tile.fill({ color: 0x161b22 });
+        }
+        tile.stroke({
+          color: isReachable ? 0x58a6ff : 0x21262d,
+          width: isReachable ? 1.5 : 1,
+        });
+
+        if (!isBlocked) {
+          tile.eventMode = "static";
+          tile.cursor = isReachable ? "pointer" : "default";
+          tile.on("pointertap", () => callbackRef.current(x, y));
+        }
+        app.stage.addChild(tile);
+      }
+    }
+
+    const zone = new Graphics();
+    zone.rect(3 * tileSize, 3 * tileSize, 4 * tileSize, 4 * tileSize);
+    zone.stroke({ color: 0xd29922, width: 1.5, alpha: 0.45 });
+    app.stage.addChild(zone);
+
+    for (const h of hazList) {
+      const hg = new Graphics();
+      const cx = h.x * tileSize + tileSize / 2;
+      const cy = h.y * tileSize + tileSize / 2;
+      const r = Math.max(5, tileSize * 0.24);
+      if (h.kind === "oil") {
+        hg.circle(cx, cy, r);
+        hg.fill({ color: 0x0b0f17, alpha: 0.9 });
+        hg.stroke({ color: 0x484f58, width: 1 });
+      } else if (h.kind === "spikes") {
+        hg.poly([cx, cy - r, cx + r, cy + r, cx - r, cy + r]);
+        hg.fill({ color: 0xda3633, alpha: 0.85 });
       } else {
-        capPx = Math.min(maxBoardPx, 380);
-        heightRatio = 0.39;
-        minBoardPx = 250;
+        hg.poly([cx - r * 0.6, cy - r * 0.7, cx + r * 0.8, cy, cx - r * 0.6, cy + r * 0.7]);
+        hg.fill({ color: 0x2ea043, alpha: 0.85 });
+      }
+      app.stage.addChild(hg);
+    }
+
+    pList.forEach((p, idx) => {
+      if (p.eliminated) return;
+
+      const cx = p.x * tileSize + tileSize / 2;
+      const cy = p.y * tileSize + tileSize / 2;
+      const chassis = (p.loadoutCode || "interceptor").toLowerCase();
+      const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
+      const fallbackColor = parseHexColor(fallbackHex, 0x3fb950);
+
+      const roofColors = p.roofColors || DEFAULT_ROOF;
+      const hoodColors = p.hoodColors || DEFAULT_HOOD;
+      const r1 = parseHexColor(roofColors[0], fallbackColor);
+      const r2 = parseHexColor(roofColors[1], 0x2ea043);
+      const r3 = parseHexColor(roofColors[2], 0x1b3f36);
+      const h1 = parseHexColor(hoodColors[0], r1);
+      const h2 = parseHexColor(hoodColors[1], 0x58a6ff);
+      const h3 = parseHexColor(hoodColors[2], 0x11161d);
+
+      const s = tileSize / 40;
+
+      const armorFrontPad = Math.min(4.5 * s, Math.max(0, (p.bonusFrontArmor ?? 0) * 0.35 * s));
+      const armorBackPad = Math.min(3.5 * s, Math.max(0, (p.bonusBackArmor ?? 0) * 0.35 * s));
+      const armorLeftPad = Math.min(3.5 * s, Math.max(0, (p.bonusLeftArmor ?? 0) * 0.35 * s));
+      const armorRightPad = Math.min(3.5 * s, Math.max(0, (p.bonusRightArmor ?? 0) * 0.35 * s));
+
+      const carContainer = new Graphics();
+      carContainer.position.set(cx, cy);
+      carContainer.rotation = getFacingAngle(p.facing);
+
+      const halfLen =
+        chassis === "bruiser" ? 14.5 * s : chassis === "scout" ? 14.8 * s : 13.8 * s;
+      const halfWid =
+        chassis === "bruiser" ? 11.4 * s : chassis === "scout" ? 8.2 * s : 9.6 * s;
+
+      carContainer.rect(
+        -halfLen - armorBackPad,
+        -halfWid - armorLeftPad,
+        halfLen * 2 + armorFrontPad + armorBackPad,
+        halfWid * 2 + armorLeftPad + armorRightPad
+      );
+      carContainer.fill({ color: 0x2b313a });
+      carContainer.stroke({
+        color: p.isSelf ? 0xf0f6fc : p.isActive ? 0xf0a52a : 0x8b949e,
+        width: p.isSelf ? 2 : 1.2,
+      });
+
+      const wheelW = 5.2 * s;
+      const wheelH = 2.4 * s;
+      const flareOffsets =
+        chassis === "bruiser"
+          ? [-halfLen * 0.62, halfLen * 0.42]
+          : chassis === "scout"
+            ? [-halfLen * 0.58, halfLen * 0.52]
+            : [-halfLen * 0.6, halfLen * 0.48];
+      for (const fx of flareOffsets) {
+        carContainer.rect(fx - wheelW / 2, -halfWid - wheelH * 0.65, wheelW, wheelH);
+        carContainer.rect(fx - wheelW / 2, halfWid - wheelH * 0.35, wheelW, wheelH);
+      }
+      carContainer.fill({ color: 0x0d1117 });
+
+      if (chassis === "bruiser") {
+        carContainer.roundRect(-halfLen, -halfWid, halfLen * 2, halfWid * 2, 2.5 * s);
+        carContainer.fill({ color: 0x1f242c });
+      } else if (chassis === "scout") {
+        carContainer.poly([
+          -halfLen, -halfWid * 0.88,
+          halfLen * 0.3, -halfWid,
+          halfLen, 0,
+          halfLen * 0.3, halfWid,
+          -halfLen, halfWid * 0.88,
+        ]);
+        carContainer.fill({ color: 0x1f242c });
+      } else {
+        carContainer.roundRect(-halfLen, -halfWid, halfLen * 2, halfWid * 2, 6.2 * s);
+        carContainer.fill({ color: 0x1f242c });
       }
 
-      const maxByHeight = Math.floor(vh * heightRatio);
-      const heightBounded = Math.max(minBoardPx, Math.min(capPx, maxByHeight));
-      const targetBoard = Math.min(availableWidth, heightBounded);
-      const nextTile = Math.max(24, Math.floor(targetBoard / gridWidth));
-      setTileSize((prev) => (prev === nextTile ? prev : nextTile));
-    };
+      const hoodStartX = halfLen * 0.08;
+      const hoodWidth = halfLen * 0.84;
+      const hoodHeight = halfWid * 1.44;
+      carContainer.rect(hoodStartX, -hoodHeight / 2, hoodWidth, hoodHeight / 3);
+      carContainer.fill({ color: h1 });
+      carContainer.rect(hoodStartX, -hoodHeight / 6, hoodWidth, hoodHeight / 3);
+      carContainer.fill({ color: h2 });
+      carContainer.rect(hoodStartX, hoodHeight / 6, hoodWidth, hoodHeight / 3);
+      carContainer.fill({ color: h3 });
 
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
-    observer.observe(el);
-    window.addEventListener("resize", updateSize);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateSize);
-    };
-  }, [gridWidth, maxBoardPx]);
+      carContainer.rect(halfLen - 2 * s, -halfWid * 0.62, 1.8 * s, 2.6 * s);
+      carContainer.rect(halfLen - 2 * s, halfWid * 0.62 - 2.6 * s, 1.8 * s, 2.6 * s);
+      carContainer.fill({ color: 0xfff3b0 });
+      carContainer.rect(-halfLen + 0.4 * s, -halfWid * 0.55, 1.5 * s, 2.2 * s);
+      carContainer.rect(-halfLen + 0.4 * s, halfWid * 0.55 - 2.2 * s, 1.5 * s, 2.2 * s);
+      carContainer.fill({ color: 0xff7b72 });
 
-  const coloredPlayers = useMemo(
-    () =>
-      players.map((p, idx) => ({
-        ...p,
-        color: p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length],
-      })),
-    [players]
-  );
+      const roofX = -halfLen * 0.66;
+      const roofW = halfLen * 0.68;
+      const roofH = halfWid * 1.24;
+      carContainer.rect(roofX, -roofH / 2, roofW, roofH / 3);
+      carContainer.fill({ color: r1 });
+      carContainer.rect(roofX, -roofH / 6, roofW, roofH / 3);
+      carContainer.fill({ color: r2 });
+      carContainer.rect(roofX, roofH / 6, roofW, roofH / 3);
+      carContainer.fill({ color: r3 });
+
+      const w1 = p.weaponCode || "mg";
+      const w2 = p.weaponSlot2 || "";
+      if (w2) {
+        drawWeaponMount(carContainer, w1, 0.8 * s, -roofH * 0.44, s * 0.8);
+        drawWeaponMount(carContainer, w2, 0.8 * s, roofH * 0.44, s * 0.8);
+      } else {
+        drawWeaponMount(carContainer, w1, 0.8 * s, 0, s * 0.9);
+      }
+
+      app.stage.addChild(carContainer);
+
+      const hpText = new Text({
+        text: `${p.hp}`,
+        style: new TextStyle({
+          fontSize: Math.max(9, Math.floor(tileSize * 0.23)),
+          fill: 0xf0f6fc,
+          fontWeight: "bold",
+        }),
+      });
+      hpText.position.set(p.x * tileSize + 2, p.y * tileSize + 1);
+      app.stage.addChild(hpText);
+    });
+  };
 
   useEffect(() => {
-    let mounted = true;
-    let initialized = false;
-    const app = new Application();
-    setCanvasReady(false);
+    let cancelled = false;
+    const container = containerRef.current;
+    if (!container) return;
 
-    (async () => {
-      try {
-        await app.init({
-          width: gridWidth * tileSize,
-          height: gridHeight * tileSize,
-          background: "#0f141c",
-          antialias: true,
-          autoDensity: true,
-          resolution: window.devicePixelRatio || 1,
-        });
-        initialized = true;
-        if (!mounted || !containerRef.current) {
-          if (app.renderer) {
-            app.destroy(false, { children: true, texture: false });
-          }
-          return;
-        }
+    const app = new Application();
+    appRef.current = app;
+
+    void app
+      .init({
+        width: Math.max(240, container.clientWidth || 360),
+        height: Math.max(240, container.clientWidth || 360),
+        backgroundColor: 0x0d1117,
+        antialias: true,
+      })
+      .then(() => {
+        if (cancelled || !containerRef.current) return;
         containerRef.current.innerHTML = "";
         containerRef.current.appendChild(app.canvas);
-        const layer = new Graphics();
-        layer.eventMode = "static";
-        app.stage.addChild(layer);
-        layerRef.current = layer;
-        appRef.current = app;
-        setCanvasReady(true);
-      } catch (err) {
-        console.error("PixiJS init error:", err);
-      }
-    })();
+        readyRef.current = true;
+        renderBoard();
+      });
+
+    const observer = new ResizeObserver(() => {
+      renderBoard();
+    });
+    observer.observe(container);
 
     return () => {
-      mounted = false;
-      setCanvasReady(false);
-      labelsRef.current.forEach((t) => {
-        try {
-          t.destroy();
-        } catch {
-          // ignore cleanup error during unmount
-        }
-      });
-      labelsRef.current = [];
+      cancelled = true;
+      readyRef.current = false;
+      observer.disconnect();
       appRef.current = null;
-      layerRef.current = null;
-      if (initialized && app.renderer) {
-        try {
-          app.destroy(false, { children: true, texture: false });
-        } catch {
-          // ignore resize cleanup race during StrictMode remount
-        }
+      try {
+        app.destroy(true, { children: true });
+      } catch {
+        // ignore
       }
     };
-  }, [gridWidth, gridHeight, tileSize]);
+  }, []);
 
   useEffect(() => {
-    const layer = layerRef.current;
-    const app = appRef.current;
-    if (!canvasReady || !layer || !app || !app.stage) return;
-
-    layer.clear();
-    layer.removeAllListeners();
-    labelsRef.current.forEach((t) => {
-      try {
-        app.stage.removeChild(t);
-        t.destroy();
-      } catch {
-        // ignore label cleanup error
-      }
-    });
-    labelsRef.current = [];
-
-    const boardWidth = gridWidth * tileSize;
-    const boardHeight = gridHeight * tileSize;
-
-    // 1. ASPHALT GRID TILES
-    for (let y = 0; y < gridHeight; y++) {
-      for (let x = 0; x < gridWidth; x++) {
-        const tx = x * tileSize;
-        const ty = y * tileSize;
-        const subtleAlt = (x + y) % 2 === 0 ? "#1a2029" : "#1d242e";
-        layer.rect(tx + 1, ty + 1, tileSize - 2, tileSize - 2);
-        layer.fill(subtleAlt);
-      }
-    }
-
-    // 2. VALID MOVE-RANGE HIGHLIGHTS (when active player can move)
-    const selfPlayer = coloredPlayers.find((p) => p.isSelf && !p.eliminated);
-    if (canMove && selfPlayer) {
-      const blocked = new Set<string>();
-      obstacles.forEach((o) => blocked.add(`${o.x},${o.y}`));
-      coloredPlayers.forEach((p) => {
-        if (!p.eliminated) blocked.add(`${p.x},${p.y}`);
-      });
-
-      for (let y = 0; y < gridHeight; y++) {
-        for (let x = 0; x < gridWidth; x++) {
-          const dist = Math.abs(x - selfPlayer.x) + Math.abs(y - selfPlayer.y);
-          if (dist >= 1 && dist <= selfPlayer.moveRange && !blocked.has(`${x},${y}`)) {
-            layer.roundRect(x * tileSize + 2, y * tileSize + 2, tileSize - 4, tileSize - 4, 3);
-            layer.fill({ color: "#388bfd", alpha: 0.16 });
-            layer.stroke({ width: 1, color: "#58a6ff", alpha: 0.5 });
-          }
-        }
-      }
-    }
-
-    // 3. STYLIZED HAZARD TILES (OIL, SPIKES, BOOST)
-    const hazFontSize = Math.min(11, Math.max(6, Math.floor(tileSize * 0.19)));
-    for (const haz of hazards) {
-      const hx = haz.x * tileSize;
-      const hy = haz.y * tileSize;
-      const cx = hx + tileSize / 2;
-      const cy = hy + tileSize / 2;
-
-      if (haz.kind === "oil") {
-        layer.roundRect(hx + 2, hy + 2, tileSize - 4, tileSize - 4, 4);
-        layer.fill({ color: "#2c2216", alpha: 0.9 });
-        layer.ellipse(cx - 1, cy - 1, tileSize * 0.34, tileSize * 0.24);
-        layer.fill("#0c0f14");
-        layer.ellipse(cx + tileSize * 0.14, cy + tileSize * 0.08, tileSize * 0.16, tileSize * 0.12);
-        layer.fill("#0c0f14");
-        layer.ellipse(cx - tileSize * 0.1, cy - tileSize * 0.08, tileSize * 0.1, tileSize * 0.04);
-        layer.fill({ color: "#6e7681", alpha: 0.45 });
-      } else if (haz.kind === "spikes") {
-        layer.roundRect(hx + 2, hy + 2, tileSize - 4, tileSize - 4, 4);
-        layer.fill({ color: "#451720", alpha: 0.92 });
-        const s = Math.max(3, Math.floor(tileSize * 0.12));
-        const spikeCenters = [
-          { x: hx + tileSize * 0.28, y: hy + tileSize * 0.34 },
-          { x: hx + tileSize * 0.5, y: hy + tileSize * 0.28 },
-          { x: hx + tileSize * 0.72, y: hy + tileSize * 0.34 },
-          { x: hx + tileSize * 0.38, y: hy + tileSize * 0.58 },
-          { x: hx + tileSize * 0.62, y: hy + tileSize * 0.58 },
-        ];
-        for (const sp of spikeCenters) {
-          layer.poly([sp.x, sp.y - s, sp.x - s * 0.75, sp.y + s * 0.6, sp.x + s * 0.75, sp.y + s * 0.6]);
-          layer.fill("#c9d1d9");
-        }
-      } else {
-        layer.roundRect(hx + 2, hy + 2, tileSize - 4, tileSize - 4, 4);
-        layer.fill({ color: "#12332a", alpha: 0.92 });
-        const chevW = tileSize * 0.18;
-        const chevH = tileSize * 0.13;
-        for (const offset of [-tileSize * 0.14, tileSize * 0.04]) {
-          const yMid = cy + offset;
-          layer.moveTo(cx - chevW, yMid + chevH);
-          layer.lineTo(cx, yMid - chevH * 0.4);
-          layer.lineTo(cx + chevW, yMid + chevH);
-          layer.stroke({ width: 2, color: "#3fb950", alpha: 0.9 });
-        }
-      }
-
-      const tagColor =
-        haz.kind === "oil" ? "#d29922" : haz.kind === "spikes" ? "#ff7b72" : "#7ee787";
-      const tag = new Text({
-        text: haz.kind.toUpperCase(),
-        style: {
-          fill: tagColor,
-          fontSize: hazFontSize,
-          fontWeight: "bold",
-        },
-      });
-      tag.x = hx + Math.max(2, (tileSize - tag.width) / 2);
-      tag.y = hy + tileSize - hazFontSize - 3;
-      app.stage.addChild(tag);
-      labelsRef.current.push(tag);
-    }
-
-    // 4. 3D-BEVELED METALLIC OBSTACLES
-    for (const obs of obstacles) {
-      const ox = obs.x * tileSize + 3;
-      const oy = obs.y * tileSize + 3;
-      const size = tileSize - 6;
-
-      layer.roundRect(ox + 1, oy + 2, size, size - 1, 4);
-      layer.fill("#0b0e14");
-
-      layer.roundRect(ox, oy, size, size - 1, 4);
-      layer.fill("#57606a");
-
-      layer.roundRect(ox + 1.5, oy + 1.5, size - 3, size - 4, 3);
-      layer.fill("#768390");
-
-      layer.roundRect(ox + 4, oy + 4, Math.max(4, size - 8), Math.max(4, size - 9), 2);
-      layer.fill("#636e7b");
-    }
-
-    // 5. COMPASS MARKERS (N / S / E / W)
-    const compassSize = Math.min(13, Math.max(10, Math.floor(tileSize * 0.22)));
-    const compassMarkers: Array<{ label: string; x: number; y: number }> = [
-      { label: "N", x: boardWidth / 2 - 4, y: 3 },
-      { label: "S", x: boardWidth / 2 - 4, y: boardHeight - compassSize - 3 },
-      { label: "W", x: 4, y: boardHeight / 2 - compassSize / 2 },
-      { label: "E", x: boardWidth - compassSize - 2, y: boardHeight / 2 - compassSize / 2 },
-    ];
-    for (const marker of compassMarkers) {
-      const cText = new Text({
-        text: marker.label,
-        style: { fill: "#8b949e", fontSize: compassSize, fontWeight: "bold" },
-      });
-      cText.x = marker.x;
-      cText.y = marker.y;
-      app.stage.addChild(cText);
-      labelsRef.current.push(cText);
-    }
-
-    // Click/tap listener for movement
-    layer.on("pointerdown", (e) => {
-      if (!canMoveRef.current) return;
-      const local = layer.toLocal(e.global);
-      const gx = Math.floor(local.x / tileSize);
-      const gy = Math.floor(local.y / tileSize);
-      onTileClickRef.current(gx, gy);
-    });
-
-    // 6. TOP-DOWN ORIENTED VEHICLES + ACTIVE-TURN GLOW
-    const lightLen = Math.max(2, Math.round(tileSize * 0.06));
-    const lightWid = Math.max(3, Math.round(tileSize * 0.09));
-
-    coloredPlayers.forEach((p) => {
-      if (p.eliminated) return;
-      const color = p.color || VEHICLE_PALETTE[0];
-      const tx = p.x * tileSize;
-      const ty = p.y * tileSize;
-      const cx = tx + tileSize / 2;
-      const cy = ty + tileSize / 2;
-      const dir = (p.facing || "E").toUpperCase();
-      const isHorizontal = dir === "E" || dir === "W";
-
-      if (p.isActive) {
-        layer.roundRect(tx + 2, ty + 2, tileSize - 4, tileSize - 4, 5);
-        layer.stroke({ width: 2, color: "#ffffff", alpha: 0.9 });
-      }
-
-      const carLen = tileSize * 0.66;
-      const carWid = tileSize * 0.44;
-      const wheelLen = Math.max(4, tileSize * 0.18);
-      const wheelWid = Math.max(2, tileSize * 0.09);
-
-      if (isHorizontal) {
-        const left = cx - carLen / 2;
-        const top = cy - carWid / 2;
-
-        layer.roundRect(left + carLen * 0.14, top - wheelWid * 0.6, wheelLen, wheelWid, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left + carLen * 0.62, top - wheelWid * 0.6, wheelLen, wheelWid, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left + carLen * 0.14, top + carWid - wheelWid * 0.4, wheelLen, wheelWid, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left + carLen * 0.62, top + carWid - wheelWid * 0.4, wheelLen, wheelWid, 1);
-        layer.fill("#0b0e14");
-
-        layer.roundRect(left, top, carLen, carWid, 4);
-        layer.fill(color);
-        layer.stroke({ width: 1, color: "#0d1117", alpha: 0.8 });
-
-        const frontSign = dir === "E" ? 1 : -1;
-        layer.roundRect(
-          cx - carLen * 0.2 + frontSign * carLen * 0.04,
-          top + carWid * 0.18,
-          carLen * 0.4,
-          carWid * 0.64,
-          2
-        );
-        layer.fill("#11161d");
-
-        const frontX = dir === "E" ? left + carLen - lightLen : left;
-        const rearX = dir === "E" ? left : left + carLen - lightLen;
-        layer.rect(frontX, top + 2, lightLen, lightWid);
-        layer.fill("#f2cc60");
-        layer.rect(frontX, top + carWid - lightWid - 2, lightLen, lightWid);
-        layer.fill("#f2cc60");
-        layer.rect(rearX, top + 2, lightLen, lightWid);
-        layer.fill("#ff7b72");
-        layer.rect(rearX, top + carWid - lightWid - 2, lightLen, lightWid);
-        layer.fill("#ff7b72");
-      } else {
-        const left = cx - carWid / 2;
-        const top = cy - carLen / 2;
-
-        layer.roundRect(left - wheelWid * 0.6, top + carLen * 0.14, wheelWid, wheelLen, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left - wheelWid * 0.6, top + carLen * 0.62, wheelWid, wheelLen, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left + carWid - wheelWid * 0.4, top + carLen * 0.14, wheelWid, wheelLen, 1);
-        layer.fill("#0b0e14");
-        layer.roundRect(left + carWid - wheelWid * 0.4, top + carLen * 0.62, wheelWid, wheelLen, 1);
-        layer.fill("#0b0e14");
-
-        layer.roundRect(left, top, carWid, carLen, 4);
-        layer.fill(color);
-        layer.stroke({ width: 1, color: "#0d1117", alpha: 0.8 });
-
-        const frontSign = dir === "S" ? 1 : -1;
-        layer.roundRect(
-          left + carWid * 0.18,
-          cy - carLen * 0.2 + frontSign * carLen * 0.04,
-          carWid * 0.64,
-          carLen * 0.4,
-          2
-        );
-        layer.fill("#11161d");
-
-        const frontY = dir === "S" ? top + carLen - lightLen : top;
-        const rearY = dir === "S" ? top : top + carLen - lightLen;
-        layer.rect(left + 2, frontY, lightWid, lightLen);
-        layer.fill("#f2cc60");
-        layer.rect(left + carWid - lightWid - 2, frontY, lightWid, lightLen);
-        layer.fill("#f2cc60");
-        layer.rect(left + 2, rearY, lightWid, lightLen);
-        layer.fill("#ff7b72");
-        layer.rect(left + carWid - lightWid - 2, rearY, lightWid, lightLen);
-        layer.fill("#ff7b72");
-      }
-
-      const noseOffset = carLen / 2 + 2;
-      const tipLen = Math.max(4, tileSize * 0.13);
-      const wing = Math.max(3, tileSize * 0.1);
-      if (dir === "E") {
-        layer.poly([
-          cx + noseOffset + tipLen,
-          cy,
-          cx + noseOffset,
-          cy - wing,
-          cx + noseOffset,
-          cy + wing,
-        ]);
-      } else if (dir === "W") {
-        layer.poly([
-          cx - noseOffset - tipLen,
-          cy,
-          cx - noseOffset,
-          cy - wing,
-          cx - noseOffset,
-          cy + wing,
-        ]);
-      } else if (dir === "N") {
-        layer.poly([
-          cx,
-          cy - noseOffset - tipLen,
-          cx - wing,
-          cy - noseOffset,
-          cx + wing,
-          cy - noseOffset,
-        ]);
-      } else {
-        layer.poly([
-          cx,
-          cy + noseOffset + tipLen,
-          cx - wing,
-          cy + noseOffset,
-          cx + wing,
-          cy + noseOffset,
-        ]);
-      }
-      layer.fill("#f0f6fc");
-    });
-
-    // 7. SECOND PASS: FLOATING DRIVER NAME + HP PILL LABELS (always crisp & on top)
-    const hpFontSize = Math.min(13, Math.max(8, Math.floor(tileSize * 0.24)));
-    coloredPlayers.forEach((p) => {
-      if (p.eliminated) return;
-      const dir = (p.facing || "E").toUpperCase();
-      const rawName = (p.username || "Driver").trim();
-      const nameChars = Array.from(rawName);
-      const displayName =
-        nameChars.length > 10 ? `${nameChars.slice(0, 9).join("")}…` : rawName;
-      const label = `${displayName} [${dir}] ${p.hp}`;
-      const hpText = new Text({
-        text: label,
-        style: {
-          fill: "#f0f6fc",
-          fontSize: hpFontSize,
-          fontWeight: "bold",
-        },
-      });
-
-      const pillW = hpText.width + 6;
-      const pillH = hpText.height + 2;
-      const rawX = p.x * tileSize + (tileSize - pillW) / 2;
-      const pillX = Math.max(2, Math.min(boardWidth - pillW - 2, rawX));
-      const pillY = p.y === 0 ? p.y * tileSize + tileSize + 1 : p.y * tileSize - pillH - 1;
-
-      layer.roundRect(pillX, pillY, pillW, pillH, 3);
-      layer.fill({ color: "#0d1117", alpha: p.isSelf ? 0.94 : 0.85 });
-      layer.stroke({
-        width: p.isSelf ? 1.5 : 1,
-        color: p.color || VEHICLE_PALETTE[0],
-        alpha: p.isSelf ? 1 : 0.8,
-      });
-
-      hpText.x = pillX + 3;
-      hpText.y = pillY + 1;
-      app.stage.addChild(hpText);
-      labelsRef.current.push(hpText);
-    });
-  }, [canvasReady, gridWidth, gridHeight, tileSize, obstacles, hazards, coloredPlayers, canMove]);
+    renderBoard();
+  }, [gridWidth, gridHeight, obstacles, hazards, players, canMove]);
 
   return (
     <div
-      ref={wrapperRef}
+      ref={containerRef}
       style={{
         width: "100%",
-        display: "flex",
-        justifyContent: "center",
+        borderRadius: 10,
+        overflow: "hidden",
+        border: "1px solid #30363d",
+        backgroundColor: "#0d1117",
       }}
-    >
-      <div
-        ref={containerRef}
-        style={{
-          border: "1px solid #30363d",
-          borderRadius: 8,
-          overflow: "hidden",
-          lineHeight: 0,
-          touchAction: "none",
-        }}
-      />
-    </div>
+    />
   );
 }
