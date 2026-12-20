@@ -561,8 +561,8 @@ export class BattleRoom extends Room {
     });
   }
 
-  onJoin(client: Client, options: JoinOptions = {}, auth?: VerifiedAuth) {
-    if (this.hasMatchLocked || this.locked || this.state.players.size >= this.maxClients) {
+  async onJoin(client: Client, options: JoinOptions = {}, auth?: VerifiedAuth) {
+    if (this.hasMatchLocked || this.state.players.size >= this.maxClients) {
       console.warn(
         `Rejecting join for room ${this.roomId}: hasMatchLocked=${this.hasMatchLocked}, locked=${this.locked}, players=${this.state.players.size}/${this.maxClients}`
       );
@@ -571,6 +571,13 @@ export class BattleRoom extends Room {
           ? "This match is already full (4/4 players)."
           : "Match is already in progress. Please click Join again for a new room.";
       throw new ServerError(409, msg);
+    }
+    if (this.locked && !this.hasMatchLocked) {
+      try {
+        await this.unlock();
+      } catch (err) {
+        console.warn(`Failed to unlock pre-action room ${this.roomId}:`, err);
+      }
     }
     if (options.scenario === "capture" && this.state.players.size === 0) {
       this.state.scenario = "capture";
