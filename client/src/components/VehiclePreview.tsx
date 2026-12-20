@@ -38,31 +38,31 @@ function WeaponSvg({
             height={16}
             rx={4}
             fill="#2b313a"
-            stroke="#f0a52a"
-            strokeWidth={2}
+            stroke="#d29922"
+            strokeWidth={1.6}
           />
-          <circle cx={11} cy={-4} r={3} fill="#ff7b72" />
-          <circle cx={11} cy={4} r={3} fill="#ff7b72" />
+          <circle cx={-11} cy={-4} r={3} fill="#ff7b72" />
+          <circle cx={-11} cy={4} r={3} fill="#ff7b72" />
         </>
       ) : weapon === "autocannon" ? (
         <>
           <rect
-            x={-9}
+            x={-5}
             y={-7}
             width={14}
             height={14}
             rx={3}
             fill="#30363d"
             stroke="#d29922"
-            strokeWidth={2}
+            strokeWidth={1.6}
           />
-          <rect x={5} y={-5.2} width={16} height={3.6} fill="#c9d1d9" />
-          <rect x={5} y={1.6} width={16} height={3.6} fill="#c9d1d9" />
+          <rect x={-21} y={-5.2} width={16} height={3.6} fill="#c9d1d9" />
+          <rect x={-21} y={1.6} width={16} height={3.6} fill="#c9d1d9" />
         </>
       ) : (
         <>
-          <rect x={-7} y={-5} width={11} height={10} rx={2} fill="#484f58" />
-          <rect x={4} y={-2} width={12} height={4} fill="#e6edf3" />
+          <rect x={-4} y={-5} width={11} height={10} rx={2} fill="#484f58" />
+          <rect x={-16} y={-2} width={12} height={4} fill="#e6edf3" />
         </>
       )}
     </g>
@@ -71,8 +71,8 @@ function WeaponSvg({
 
 /**
  * Shared Garage/HUD preview using the exact same VehicleVisualSpec contract
- * as BattleCanvas (chassis, facing, 3-zone roof/hood accents, dual weapons,
- * and clamped armor skirts).
+ * as BattleCanvas. Hull PNGs face left (-X) by default, so armor skirts and
+ * weapon mounts match that coordinate frame before facing rotation.
  */
 export function VehiclePreview({
   spec,
@@ -87,10 +87,15 @@ export function VehiclePreview({
   const hoodColors = normalizeColorTriplet(spec.hoodColors, DEFAULT_HOOD_COLORS);
   const deg = (getFacingAngle(spec.facing) * 180) / Math.PI;
 
-  const frontPad = Math.min(9, Math.max(0, (spec.bonusFrontArmor ?? 0) * 0.6));
-  const backPad = Math.min(7, Math.max(0, (spec.bonusBackArmor ?? 0) * 0.6));
-  const leftPad = Math.min(7, Math.max(0, (spec.bonusLeftArmor ?? 0) * 0.6));
-  const rightPad = Math.min(7, Math.max(0, (spec.bonusRightArmor ?? 0) * 0.6));
+  const bonusFront = Math.max(0, spec.bonusFrontArmor ?? 0);
+  const bonusBack = Math.max(0, spec.bonusBackArmor ?? 0);
+  const bonusLeft = Math.max(0, spec.bonusLeftArmor ?? 0);
+  const bonusRight = Math.max(0, spec.bonusRightArmor ?? 0);
+
+  const frontPad = bonusFront > 0 ? Math.min(8, bonusFront * 0.55) : 0;
+  const backPad = bonusBack > 0 ? Math.min(7, bonusBack * 0.55) : 0;
+  const leftPad = bonusLeft > 0 ? Math.min(7, bonusLeft * 0.55) : 0;
+  const rightPad = bonusRight > 0 ? Math.min(7, bonusRight * 0.55) : 0;
 
   return (
     <div
@@ -103,7 +108,7 @@ export function VehiclePreview({
         justifyContent: "center",
         borderRadius: 10,
         backgroundColor: "#12161e",
-        border: `1px solid ${accentHex}55`,
+        border: `1px solid ${accentHex}44`,
         overflow: "hidden",
         flexShrink: 0,
       }}
@@ -143,26 +148,59 @@ export function VehiclePreview({
           }}
           aria-hidden="true"
         >
+          {/* Softened directional armor accents ONLY when bonus*Armor > 0 */}
           {frontPad > 0 && (
-            <rect x={102} y={28} width={frontPad} height={72} rx={2} fill="#f0a52a" opacity={0.75} />
+            <rect
+              x={26 - frontPad}
+              y={32}
+              width={frontPad}
+              height={64}
+              rx={2}
+              fill="#d29922"
+              opacity={0.48}
+            />
           )}
           {backPad > 0 && (
-            <rect x={26 - backPad} y={28} width={backPad} height={72} rx={2} fill="#f0a52a" opacity={0.75} />
+            <rect
+              x={102}
+              y={32}
+              width={backPad}
+              height={64}
+              rx={2}
+              fill="#d29922"
+              opacity={0.42}
+            />
           )}
           {leftPad > 0 && (
-            <rect x={28} y={26 - leftPad} width={72} height={leftPad} rx={2} fill="#f0a52a" opacity={0.75} />
+            <rect
+              x={32}
+              y={26 - leftPad}
+              width={64}
+              height={leftPad}
+              rx={2}
+              fill="#d29922"
+              opacity={0.42}
+            />
           )}
           {rightPad > 0 && (
-            <rect x={28} y={102} width={72} height={rightPad} rx={2} fill="#f0a52a" opacity={0.75} />
+            <rect
+              x={32}
+              y={102}
+              width={64}
+              height={rightPad}
+              rx={2}
+              fill="#d29922"
+              opacity={0.42}
+            />
           )}
 
-          <g opacity={0.78}>
-            <rect x={70} y={54} width={22} height={6} rx={1} fill={hoodColors[0]} />
-            <rect x={70} y={61} width={22} height={6} rx={1} fill={hoodColors[1]} />
-            <rect x={70} y={68} width={22} height={6} rx={1} fill={hoodColors[2]} />
-            <rect x={36} y={55} width={20} height={5.3} rx={1} fill={roofColors[0]} />
-            <rect x={36} y={61.3} width={20} height={5.3} rx={1} fill={roofColors[1]} />
-            <rect x={36} y={67.6} width={20} height={5.3} rx={1} fill={roofColors[2]} />
+          <g opacity={0.72}>
+            <rect x={36} y={54} width={22} height={6} rx={1} fill={hoodColors[0]} />
+            <rect x={36} y={61} width={22} height={6} rx={1} fill={hoodColors[1]} />
+            <rect x={36} y={68} width={22} height={6} rx={1} fill={hoodColors[2]} />
+            <rect x={72} y={55} width={20} height={5.3} rx={1} fill={roofColors[0]} />
+            <rect x={72} y={61.3} width={20} height={5.3} rx={1} fill={roofColors[1]} />
+            <rect x={72} y={67.6} width={20} height={5.3} rx={1} fill={roofColors[2]} />
           </g>
 
           {w2 ? (

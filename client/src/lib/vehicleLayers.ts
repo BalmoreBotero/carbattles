@@ -71,17 +71,25 @@ export function parseHexColor(hex: string | undefined, fallback: number): number
   return Number.parseInt(cleaned, 16);
 }
 
+/**
+ * Hull PNGs are authored with the front on the left (-X) and rear on the right (+X).
+ * Rotation maps facing to canvas angle:
+ * - W (left): 0 rad
+ * - N (up): +PI/2 rad
+ * - E (right): PI rad
+ * - S (down): -PI/2 rad
+ */
 export function getFacingAngle(facing: string | null | undefined): number {
   switch (facing) {
-    case "N":
-      return -Math.PI / 2;
-    case "S":
-      return Math.PI / 2;
     case "W":
-      return Math.PI;
+      return 0;
+    case "N":
+      return Math.PI / 2;
+    case "S":
+      return -Math.PI / 2;
     case "E":
     default:
-      return 0;
+      return Math.PI;
   }
 }
 

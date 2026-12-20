@@ -105,21 +105,21 @@ function drawWeaponMount(
   if (code === "rocket") {
     g.roundRect(cx - 5.2 * scale, cy - 4.2 * scale, 10.4 * scale, 8.4 * scale, 2 * scale);
     g.fill({ color: 0x2b313a });
-    g.stroke({ color: 0xf0a52a, width: Math.max(1, 1.2 * scale) });
-    g.circle(cx + 4.8 * scale, cy - 2.1 * scale, Math.max(1.2, 1.5 * scale));
-    g.circle(cx + 4.8 * scale, cy + 2.1 * scale, Math.max(1.2, 1.5 * scale));
+    g.stroke({ color: 0xd29922, width: Math.max(1, 1.1 * scale), alpha: 0.75 });
+    g.circle(cx - 5.4 * scale, cy - 2.1 * scale, Math.max(1.2, 1.5 * scale));
+    g.circle(cx - 5.4 * scale, cy + 2.1 * scale, Math.max(1.2, 1.5 * scale));
     g.fill({ color: 0xff7b72 });
   } else if (code === "autocannon") {
-    g.roundRect(cx - 4.6 * scale, cy - 3.6 * scale, 7.2 * scale, 7.2 * scale, 1.5 * scale);
+    g.roundRect(cx - 2.6 * scale, cy - 3.6 * scale, 7.2 * scale, 7.2 * scale, 1.5 * scale);
     g.fill({ color: 0x30363d });
-    g.stroke({ color: 0xd29922, width: Math.max(1, 1.2 * scale) });
-    g.rect(cx + 2 * scale, cy - 2.7 * scale, 8.8 * scale, 1.9 * scale);
-    g.rect(cx + 2 * scale, cy + 0.8 * scale, 8.8 * scale, 1.9 * scale);
+    g.stroke({ color: 0xd29922, width: Math.max(1, 1.1 * scale), alpha: 0.75 });
+    g.rect(cx - 10.8 * scale, cy - 2.7 * scale, 8.8 * scale, 1.9 * scale);
+    g.rect(cx - 10.8 * scale, cy + 0.8 * scale, 8.8 * scale, 1.9 * scale);
     g.fill({ color: 0xc9d1d9 });
   } else {
-    g.roundRect(cx - 3.6 * scale, cy - 2.5 * scale, 5.6 * scale, 5 * scale, 1 * scale);
+    g.roundRect(cx - 2.0 * scale, cy - 2.5 * scale, 5.6 * scale, 5 * scale, 1 * scale);
     g.fill({ color: 0x484f58 });
-    g.rect(cx + 2 * scale, cy - 1 * scale, 6.2 * scale, 2 * scale);
+    g.rect(cx - 8.2 * scale, cy - 1 * scale, 6.2 * scale, 2 * scale);
     g.fill({ color: 0xe6edf3 });
   }
 }
@@ -349,7 +349,7 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: cached PNG hull + vector armor skirts + 3-zone accents + dual weapons
+    // 4. Vehicles: cached PNG hull + conditional directional armor skirts + 3-zone accents + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -369,10 +369,15 @@ export function BattleCanvas({
       const h3 = parseHexColor(hoodColors[2], 0x11161d);
 
       const s = tileSize / 40;
-      const armorFrontPad = Math.min(4.5 * s, Math.max(0, (p.bonusFrontArmor ?? 0) * 0.35 * s));
-      const armorBackPad = Math.min(3.5 * s, Math.max(0, (p.bonusBackArmor ?? 0) * 0.35 * s));
-      const armorLeftPad = Math.min(3.5 * s, Math.max(0, (p.bonusLeftArmor ?? 0) * 0.35 * s));
-      const armorRightPad = Math.min(3.5 * s, Math.max(0, (p.bonusRightArmor ?? 0) * 0.35 * s));
+      const bonusFront = Math.max(0, p.bonusFrontArmor ?? 0);
+      const bonusBack = Math.max(0, p.bonusBackArmor ?? 0);
+      const bonusLeft = Math.max(0, p.bonusLeftArmor ?? 0);
+      const bonusRight = Math.max(0, p.bonusRightArmor ?? 0);
+
+      const armorFrontPad = bonusFront > 0 ? Math.min(4.2 * s, bonusFront * 0.35 * s) : 0;
+      const armorBackPad = bonusBack > 0 ? Math.min(3.5 * s, bonusBack * 0.35 * s) : 0;
+      const armorLeftPad = bonusLeft > 0 ? Math.min(3.5 * s, bonusLeft * 0.35 * s) : 0;
+      const armorRightPad = bonusRight > 0 ? Math.min(3.5 * s, bonusRight * 0.35 * s) : 0;
 
       const carContainer = new Container();
       carContainer.position.set(cx, cy);
@@ -383,18 +388,25 @@ export function BattleCanvas({
       const halfWid =
         chassis === "bruiser" ? 11.4 * s : chassis === "scout" ? 8.2 * s : 9.6 * s;
 
+      // Conditional directional armor skirts ONLY (no full rectangular border/fill)
       const armorG = new Graphics();
-      armorG.rect(
-        -halfLen - armorBackPad,
-        -halfWid - armorLeftPad,
-        halfLen * 2 + armorFrontPad + armorBackPad,
-        halfWid * 2 + armorLeftPad + armorRightPad
-      );
-      armorG.fill({ color: 0x2b313a, alpha: 0.72 });
-      armorG.stroke({
-        color: p.isSelf ? 0xf0f6fc : p.isActive ? 0xf0a52a : 0x8b949e,
-        width: p.isSelf ? 2 : 1.2,
-      });
+      const skirtColor = p.isSelf ? 0x6ea886 : p.isActive ? 0xd29922 : 0x768390;
+      if (armorFrontPad > 0) {
+        armorG.roundRect(-halfLen - armorFrontPad, -halfWid * 0.72, armorFrontPad, halfWid * 1.44, 1.5 * s);
+        armorG.fill({ color: skirtColor, alpha: 0.52 });
+      }
+      if (armorBackPad > 0) {
+        armorG.roundRect(halfLen, -halfWid * 0.72, armorBackPad, halfWid * 1.44, 1.5 * s);
+        armorG.fill({ color: skirtColor, alpha: 0.42 });
+      }
+      if (armorLeftPad > 0) {
+        armorG.roundRect(-halfLen * 0.72, -halfWid - armorLeftPad, halfLen * 1.44, armorLeftPad, 1.5 * s);
+        armorG.fill({ color: skirtColor, alpha: 0.42 });
+      }
+      if (armorRightPad > 0) {
+        armorG.roundRect(-halfLen * 0.72, halfWid, halfLen * 1.44, armorRightPad, 1.5 * s);
+        armorG.fill({ color: skirtColor, alpha: 0.42 });
+      }
       carContainer.addChild(armorG);
 
       void loadChassisTexture(chassis).then((tex) => {
@@ -408,33 +420,33 @@ export function BattleCanvas({
       });
 
       const overlayG = new Graphics();
-      const hoodStartX = halfLen * 0.14;
+      const hoodStartX = -halfLen * 0.82;
       const hoodW = halfLen * 0.68;
       const hoodH = halfWid * 0.72;
       overlayG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
-      overlayG.fill({ color: h1, alpha: 0.65 });
+      overlayG.fill({ color: h1, alpha: 0.6 });
       overlayG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h2, alpha: 0.65 });
+      overlayG.fill({ color: h2, alpha: 0.6 });
       overlayG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h3, alpha: 0.65 });
+      overlayG.fill({ color: h3, alpha: 0.6 });
 
-      const roofX = -halfLen * 0.62;
+      const roofX = halfLen * 0.06;
       const roofW = halfLen * 0.56;
       const roofH = halfWid * 0.66;
       overlayG.rect(roofX, -roofH / 2, roofW, roofH / 3);
-      overlayG.fill({ color: r1, alpha: 0.55 });
+      overlayG.fill({ color: r1, alpha: 0.5 });
       overlayG.rect(roofX, -roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r2, alpha: 0.55 });
+      overlayG.fill({ color: r2, alpha: 0.5 });
       overlayG.rect(roofX, roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r3, alpha: 0.55 });
+      overlayG.fill({ color: r3, alpha: 0.5 });
 
       const w1 = p.weaponCode || "mg";
       const w2 = p.weaponSlot2 || "";
       if (w2) {
-        drawWeaponMount(overlayG, w1, 0.8 * s, -roofH * 0.65, s * 0.75);
-        drawWeaponMount(overlayG, w2, 0.8 * s, roofH * 0.65, s * 0.75);
+        drawWeaponMount(overlayG, w1, -0.8 * s, -roofH * 0.65, s * 0.75);
+        drawWeaponMount(overlayG, w2, -0.8 * s, roofH * 0.65, s * 0.75);
       } else {
-        drawWeaponMount(overlayG, w1, 0.8 * s, 0, s * 0.85);
+        drawWeaponMount(overlayG, w1, -0.8 * s, 0, s * 0.85);
       }
       carContainer.addChild(overlayG);
 
