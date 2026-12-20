@@ -203,11 +203,20 @@ export function BattleCanvas({
     const selfPlayer = pList.find((p) => p.isSelf);
     const moveRange = selfPlayer?.moveRange ?? 3;
 
-    // 1. Alternating shaded grid tiles, subtle reachability highlights, and beveled blocks
+    // Map occupied tiles to their assigned player color so each driver is easy to spot
+    const occupantColorByTile = new Map<string, number>();
+    pList.forEach((p, idx) => {
+      if (p.eliminated) return;
+      const hex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
+      occupantColorByTile.set(`${p.x},${p.y}`, parseHexColor(hex, 0x3fb950));
+    });
+
+    // 1. Alternating shaded grid tiles, player-colored tile tints, reachability, and beveled blocks
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const isBlocked = obsList.some((o) => o.x === x && o.y === y);
-        const isOccupied = pList.some((p) => !p.eliminated && p.x === x && p.y === y);
+        const occupantColor = occupantColorByTile.get(`${x},${y}`);
+        const isOccupied = occupantColor !== undefined;
         const dist = selfPlayer
           ? Math.abs(x - selfPlayer.x) + Math.abs(y - selfPlayer.y)
           : 999;
@@ -224,6 +233,19 @@ export function BattleCanvas({
         } else {
           tile.fill({ color: isAlt ? 0x1e242d : 0x191f28 });
           tile.stroke({ color: 0x2c333f, width: 1 });
+        }
+
+        if (occupantColor !== undefined && !isBlocked) {
+          const inset = Math.max(1.5, tileSize * 0.04);
+          tile.roundRect(
+            x * tileSize + inset,
+            y * tileSize + inset,
+            tileSize - inset * 2,
+            tileSize - inset * 2,
+            6
+          );
+          tile.fill({ color: occupantColor, alpha: 0.24 });
+          tile.stroke({ color: occupantColor, width: 2, alpha: 0.85 });
         }
 
         if (isBlocked) {
@@ -349,7 +371,7 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: cached PNG hull + conditional directional armor skirts + 3-zone accents + weapons
+    // 4. Vehicles: player aura + cached PNG hull + conditional armor skirts + 3-zone accents + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -388,8 +410,11 @@ export function BattleCanvas({
       const halfWid =
         chassis === "bruiser" ? 11.4 * s : chassis === "scout" ? 8.2 * s : 9.6 * s;
 
-      // Conditional directional armor skirts ONLY (no full rectangular border/fill)
+      // Soft player-color under-hull aura + conditional directional armor skirts
       const armorG = new Graphics();
+      armorG.ellipse(0, 0, halfLen * 1.05, halfWid * 1.15);
+      armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.32 : 0.2 });
+
       const skirtColor = p.isSelf ? 0x6ea886 : p.isActive ? 0xd29922 : 0x768390;
       if (armorFrontPad > 0) {
         armorG.roundRect(-halfLen - armorFrontPad, -halfWid * 0.72, armorFrontPad, halfWid * 1.44, 1.5 * s);

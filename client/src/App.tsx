@@ -1374,38 +1374,42 @@ export function App() {
               Leave Match
             </button>
           )}
-          <button
-            onClick={handleLeaveGame}
-            style={{
-              padding: "4px 6px",
-              borderRadius: 6,
-              border: "1px solid #30363d",
-              backgroundColor: "#161b22",
-              color: "#e6edf3",
-              fontSize: 10,
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-              cursor: "pointer",
-            }}
-          >
-            Sign Out
-          </button>
-          <button
-            onClick={handleDeleteAccount}
-            style={{
-              padding: "4px 6px",
-              borderRadius: 6,
-              border: "1px solid #da3633",
-              backgroundColor: "#2d1215",
-              color: "#ff7b72",
-              fontSize: 10,
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-              cursor: "pointer",
-            }}
-          >
-            Delete Account
-          </button>
+          {!room && (
+            <>
+              <button
+                onClick={handleLeaveGame}
+                style={{
+                  padding: "4px 6px",
+                  borderRadius: 6,
+                  border: "1px solid #30363d",
+                  backgroundColor: "#161b22",
+                  color: "#e6edf3",
+                  fontSize: 10,
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  cursor: "pointer",
+                }}
+              >
+                Sign Out
+              </button>
+              <button
+                onClick={handleDeleteAccount}
+                style={{
+                  padding: "4px 6px",
+                  borderRadius: 6,
+                  border: "1px solid #da3633",
+                  backgroundColor: "#2d1215",
+                  color: "#ff7b72",
+                  fontSize: 10,
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  cursor: "pointer",
+                }}
+              >
+                Delete Account
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -1480,7 +1484,7 @@ export function App() {
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: "between",
+                  justifyContent: "space-between",
                   gap: 8,
                   padding: "8px 12px",
                   borderRadius: 6,
