@@ -35,9 +35,27 @@ export interface WeaponProfile {
   bonusDamage: number;
 }
 
+export interface RageQuitTier {
+  minTurns: number;
+  minDamage: number;
+  credits: number;
+  label: string;
+}
+
 export const BASE_TOP_SPEED = 80;
 export const MAX_DROPPED_HAZARDS_PER_PLAYER = 3;
 export const TURN_TIMEOUT_SECONDS = 75;
+
+// Anti-farming & match settlement constants
+export const MIN_ACTIVE_ACTIONS_FOR_SETTLEMENT = 6; // strictly > 5 actions
+export const MIN_TURNS_FOR_RAGE_QUIT_TIER = 2;
+export const WIN_CREDITS_REWARD = 100;
+export const DEFEAT_KILL_CREDITS_REWARD = 20;
+
+export const RAGE_QUIT_TIERS: RageQuitTier[] = [
+  { minTurns: 10, minDamage: 110, credits: 60, label: "Tier 2 Long Match" },
+  { minTurns: 6, minDamage: 60, credits: 30, label: "Tier 1 Extended Match" },
+];
 
 export const STOCK_LOADOUTS: Record<string, StockLoadout> = {
   interceptor: {

@@ -3,6 +3,7 @@ export type MatchPhase = "waiting" | "playing" | "finished";
 export interface SpectatorPlayerView {
   sessionId: string;
   username: string;
+  wins: number;
   loadoutCode: string;
   weaponCode: string;
   maxWeaponRange: number;
@@ -50,7 +51,7 @@ export interface MatchSummary {
   turnNumber: number;
   playerCount: number;
   maxClients: number;
-  players: Array<{ username: string; eliminated: boolean }>;
+  players: Array<{ username: string; wins: number; eliminated: boolean }>;
 }
 
 export interface MatchSnapshot {
@@ -97,7 +98,7 @@ function emit(event: RegistryEvent) {
 
 function buildSummarySignature(snapshot: MatchSnapshot): string {
   const playerSig = snapshot.players
-    .map((p) => `${p.username}:${p.eliminated ? 1 : 0}`)
+    .map((p) => `${p.username}:${p.wins}:${p.eliminated ? 1 : 0}`)
     .join(",");
   return `${snapshot.phase}|${snapshot.scenario}|${snapshot.turnNumber}|${snapshot.players.length}|${playerSig}`;
 }
@@ -146,7 +147,6 @@ export function removeMatch(roomId: string) {
   }
 }
 
-// Strictly returns ONLY Waiting and In Progress matches with at least 1 player
 export function getActiveMatchSummaries(): MatchSummary[] {
   const list: MatchSummary[] = [];
   for (const snap of snapshots.values()) {
@@ -161,12 +161,12 @@ export function getActiveMatchSummaries(): MatchSummary[] {
       maxClients: snap.maxClients,
       players: snap.players.map((p) => ({
         username: p.username,
+        wins: p.wins ?? 0,
         eliminated: p.eliminated,
       })),
     });
   }
 
-  // Show In Progress matches first, then Waiting matches (newest turn first within Playing)
   list.sort((a, b) => {
     if (a.phase !== b.phase) {
       return a.phase === "playing" ? -1 : 1;

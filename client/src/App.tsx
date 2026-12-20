@@ -10,6 +10,7 @@ import {
   type ArenaHazardView,
 } from "./components/BattleCanvas";
 import { SpectatorView } from "./components/SpectatorView";
+import { getWinBadge } from "./lib/winBadge";
 
 const SERVER_URL =
   (import.meta.env.VITE_GAME_SERVER_URL as string) || "http://localhost:2567";
@@ -82,12 +83,25 @@ interface PendingAttackState {
   startedAt: number;
 }
 
+function WinBadgeInline({ wins }: { wins?: number | null }) {
+  const badge = getWinBadge(wins);
+  if (badge.tier === "none") return null;
+  return (
+    <span
+      title={badge.label}
+      aria-label={badge.label}
+      style={{ marginLeft: 4, flexShrink: 0 }}
+    >
+      {badge.icon}
+    </span>
+  );
+}
+
 function getIsSpectateFromUrl(): boolean {
   if (typeof window === "undefined") return false;
   return new URLSearchParams(window.location.search).get("view") === "spectate";
 }
 
-// Allows any characters; trims outer whitespace and rejects empty/spaces-only names
 function normalizeDriverName(raw?: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -451,7 +465,6 @@ export function App() {
     };
   }, []);
 
-  // Load saved Driver Name, 24h cooldown state, 1000 starting credits, and 1 free starter vehicle
   useEffect(() => {
     const userId = session?.user?.id;
     if (!userId) {
@@ -467,7 +480,6 @@ export function App() {
     void refreshGarageData(false);
   }, [session?.user?.id, refreshGarageData]);
 
-  // Local browser-only clock update for the 24h Driver Name cooldown display (zero server polling)
   useEffect(() => {
     if (room || !nextNameChangeMs || nextNameChangeMs <= Date.now()) {
       return;
@@ -537,7 +549,6 @@ export function App() {
     setIsEditingName(false);
   }
 
-  // Verify uniqueness + 24h cooldown and save Driver Name persistently via PATCH /api/profile
   async function persistDriverName(rawName: string, showSuccessNotice: boolean): Promise<string | null> {
     if (!session?.user || !session?.access_token) return null;
 
@@ -743,7 +754,6 @@ export function App() {
       return;
     }
 
-    // Verify uniqueness & persist if not yet saved or if edited before joining
     let verifiedDriverName = savedDriverName;
     if (!savedDriverName || cleanedInput !== savedDriverName) {
       const saved = await persistDriverName(cleanedInput, false);
@@ -1005,7 +1015,6 @@ export function App() {
     }
   }
 
-  // PUBLIC SPECTATOR VIEW (NO SIGN-IN REQUIRED)
   if (isSpectating) {
     return (
       <SpectatorView
@@ -1015,7 +1024,6 @@ export function App() {
     );
   }
 
-  // SIGN-IN SCREEN
   if (!session) {
     return (
       <div
@@ -1248,7 +1256,6 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* COMPACT SINGLE-ROW HEADER */}
       <header
         style={{
           display: "flex",
@@ -1321,7 +1328,6 @@ export function App() {
       </header>
 
       {!room ? (
-        /* CENTERED GARAGE / MATCH SETUP CARD */
         <div
           className="lobby-card"
           style={{ ...cardStyle, padding: 18, display: "flex", flexDirection: "column", gap: 14 }}
@@ -1359,7 +1365,6 @@ export function App() {
             </div>
           </div>
 
-          {/* UNIQUE PERSISTENT DRIVER NAME FIELD (LOCKED WITH 24H COOLDOWN AFTER SAVE) */}
           <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1444,6 +1449,7 @@ export function App() {
                   }}
                 >
                   {savedDriverName}
+                  <WinBadgeInline wins={winsCount} />
                 </span>
                 <button
                   type="button"
@@ -1587,7 +1593,6 @@ export function App() {
             )}
           </div>
 
-          {/* OWNED FREE STARTER VEHICLE CARD */}
           <div
             style={{
               backgroundColor: "#0d1117",
@@ -1656,36 +1661,12 @@ export function App() {
 
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
               <span style={{ fontSize: 11, color: "#8b949e", marginRight: 2 }}>Armor:</span>
-              <ArmorPill
-                label="F"
-                value={garageVehicle?.frontArmor ?? 15}
-                maxValue={garageVehicle?.frontArmor ?? 15}
-              />
-              <ArmorPill
-                label="B"
-                value={garageVehicle?.backArmor ?? 5}
-                maxValue={garageVehicle?.backArmor ?? 5}
-              />
-              <ArmorPill
-                label="R"
-                value={garageVehicle?.rightArmor ?? 10}
-                maxValue={garageVehicle?.rightArmor ?? 10}
-              />
-              <ArmorPill
-                label="L"
-                value={garageVehicle?.leftArmor ?? 10}
-                maxValue={garageVehicle?.leftArmor ?? 10}
-              />
-              <ArmorPill
-                label="T"
-                value={garageVehicle?.topArmor ?? 5}
-                maxValue={garageVehicle?.topArmor ?? 5}
-              />
-              <ArmorPill
-                label="U"
-                value={garageVehicle?.underArmor ?? 5}
-                maxValue={garageVehicle?.underArmor ?? 5}
-              />
+              <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
+              <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
+              <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
+              <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
+              <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
+              <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
             </div>
           </div>
 
@@ -1742,9 +1723,7 @@ export function App() {
           </nav>
         </div>
       ) : (
-        /* ACTIVE MATCH HUD */
         <>
-          {/* 1. SINGLE-LINE TOP STATUS PILL BAR */}
           <div
             style={{
               display: "flex",
@@ -1794,7 +1773,6 @@ export function App() {
             </span>
           </div>
 
-          {/* MATCH OVER BANNER */}
           {phase === "finished" && (
             <div
               style={{
@@ -1812,9 +1790,7 @@ export function App() {
             </div>
           )}
 
-          {/* RESPONSIVE GRID: 1-column on mobile/portrait tablet, 2-column (Board | Sidebar) at 840px+ */}
           <div className="battle-layout">
-            {/* 2. COMPACT SPLIT PLAYER STATS CARD */}
             {selfPlayer && (
               <div
                 className="battle-stats-area"
@@ -1850,6 +1826,7 @@ export function App() {
                     >
                       {selfPlayer.username}
                     </strong>
+                    <WinBadgeInline wins={winsCount} />
                     <strong style={{ fontSize: 12, color: "#c9d1d9", flexShrink: 0 }}>
                       [{selfPlayer.facing}]
                     </strong>
@@ -1909,7 +1886,6 @@ export function App() {
               </div>
             )}
 
-            {/* CENTERED VIEWPORT-SCALED PIXIJS ARENA */}
             <div className="battle-board-area">
               <BattleCanvas
                 gridWidth={10}
@@ -1924,9 +1900,7 @@ export function App() {
               />
             </div>
 
-            {/* TARGETS, BADGES, CONTROLS & LOG */}
             <div className="battle-controls-area">
-              {/* 3. CONDENSED 4-PLAYER ENEMY TARGETS CARD */}
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, color: "#8b949e" }}>
                   🎯 ENEMY TARGETS
@@ -1943,6 +1917,7 @@ export function App() {
                       : 99;
                     const inWeaponRange = dist <= maxWeaponRange;
                     const inRamRange = dist <= 2;
+                    const enemyWins = (enemy as ArenaPlayerView & { wins?: number }).wins ?? 0;
 
                     if (enemy.eliminated) {
                       return (
@@ -1967,7 +1942,8 @@ export function App() {
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {enemy.username} (Eliminated)
+                            {enemy.username}
+                            <WinBadgeInline wins={enemyWins} /> (Eliminated)
                           </span>
                           {renderHitMissBadge(enemy.sessionId)}
                         </div>
@@ -2016,6 +1992,7 @@ export function App() {
                           >
                             {enemy.username}
                           </span>
+                          <WinBadgeInline wins={enemyWins} />
                           <span style={{ color: "#8b949e", whiteSpace: "nowrap", fontSize: 11, flexShrink: 0 }}>
                             ({enemy.hp}HP | {enemy.facing})
                           </span>
@@ -2064,7 +2041,6 @@ export function App() {
                 )}
               </div>
 
-              {/* 4. STREAMLINED SIDE-BY-SIDE TURN STATUS BADGES */}
               <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 6, minWidth: 0 }}>
                 <span
                   style={{
@@ -2132,7 +2108,6 @@ export function App() {
                 </span>
               </div>
 
-              {/* 5. COMPACT ACTION CONTROLS CARD */}
               <div style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 5 }}>
                   <button
@@ -2264,7 +2239,6 @@ export function App() {
                 )}
               </div>
 
-              {/* 6. 2-LINE COLLAPSIBLE BATTLE LOG CARD */}
               <div style={{ ...cardStyle, fontSize: 12 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                   <strong>Battle Log ({battleLog.length})</strong>

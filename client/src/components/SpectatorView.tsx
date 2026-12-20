@@ -7,6 +7,7 @@ import {
   type ArenaObstacleView,
   type ArenaHazardView,
 } from "./BattleCanvas";
+import { getWinBadge } from "../lib/winBadge";
 
 const SERVER_URL =
   (import.meta.env.VITE_GAME_SERVER_URL as string) || "http://localhost:2567";
@@ -17,6 +18,12 @@ const WEAPON_SHORT_NAMES: Record<string, string> = {
   rocket: "Rocket",
 };
 
+interface SpectatorPlayerSummary {
+  username: string;
+  wins?: number;
+  eliminated: boolean;
+}
+
 interface MatchSummary {
   roomId: string;
   phase: "waiting" | "playing";
@@ -24,7 +31,11 @@ interface MatchSummary {
   turnNumber: number;
   playerCount: number;
   maxClients: number;
-  players: Array<{ username: string; eliminated: boolean }>;
+  players: SpectatorPlayerSummary[];
+}
+
+interface SpectatorArenaPlayer extends ArenaPlayerView {
+  wins?: number;
 }
 
 interface MatchSnapshot {
@@ -41,13 +52,27 @@ interface MatchSnapshot {
   maxClients: number;
   obstacles: ArenaObstacleView[];
   hazards: ArenaHazardView[];
-  players: ArenaPlayerView[];
+  players: SpectatorArenaPlayer[];
   battleLog: string[];
 }
 
 interface Props {
   backLabel: string;
   onBack: () => void;
+}
+
+function WinBadgeInline({ wins }: { wins?: number | null }) {
+  const badge = getWinBadge(wins);
+  if (badge.tier === "none") return null;
+  return (
+    <span
+      title={badge.label}
+      aria-label={badge.label}
+      style={{ marginLeft: 4, flexShrink: 0 }}
+    >
+      {badge.icon}
+    </span>
+  );
 }
 
 const cardStyle: React.CSSProperties = {
@@ -131,7 +156,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
       joined.onMessage("matches_list", (payload: { matches?: MatchSummary[] }) => {
         if (!mountedRef.current) return;
         const incoming = Array.isArray(payload?.matches) ? payload.matches : [];
-        // Client-side double-check: show ONLY Waiting and In Progress matches
         setMatches(incoming.filter((m) => m.phase === "waiting" || m.phase === "playing"));
       });
 
@@ -164,7 +188,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
         setNotice("Disconnected from live spectator feed.");
       });
 
-      // Re-subscribe if viewer returned to an open match after reconnecting
       if (selectedRoomIdRef.current) {
         joined.send("watch_match", { roomId: selectedRoomIdRef.current });
       }
@@ -179,7 +202,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
     mountedRef.current = true;
     void connectSpectator();
 
-    // Pause spectator WebSocket when tab is hidden so Fly.io can auto-stop when idle
     const handleVisibilityChange = () => {
       if (document.hidden) {
         disconnectRoom();
@@ -249,7 +271,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
 
   return (
     <div className="app-shell">
-      {/* HEADER */}
       <header
         style={{
           display: "flex",
@@ -377,7 +398,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
       )}
 
       {!selectedRoomId ? (
-        /* ACTIVE MATCHES LIST (WAITING & IN PROGRESS ONLY) */
         <div
           className="lobby-card"
           style={{
@@ -511,6 +531,7 @@ export function SpectatorView({ backLabel, onBack }: Props) {
                               }}
                             />
                             <span>{p.username}</span>
+                            <WinBadgeInline wins={p.wins} />
                           </span>
                         ))}
                       </div>
@@ -552,9 +573,7 @@ export function SpectatorView({ backLabel, onBack }: Props) {
           Loading live match…
         </div>
       ) : (
-        /* READ-ONLY MATCH VIEW (REUSES BATTLECANVAS + RESPONSIVE .battle-layout) */
         <>
-          {/* SINGLE-LINE TOP STATUS PILL BAR */}
           <div
             style={{
               display: "flex",
@@ -635,7 +654,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
           )}
 
           <div className="battle-layout">
-            {/* DRIVERS SUMMARY CARD */}
             <div
               className="battle-stats-area"
               style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 5 }}
@@ -692,6 +710,7 @@ export function SpectatorView({ backLabel, onBack }: Props) {
                       >
                         {p.username}
                       </strong>
+                      <WinBadgeInline wins={p.wins} />
                       {p.isActive && snapshot.phase === "playing" && !p.eliminated && (
                         <span
                           style={{
@@ -726,7 +745,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
               })}
             </div>
 
-            {/* READ-ONLY ARENA */}
             <div className="battle-board-area">
               <BattleCanvas
                 gridWidth={snapshot.gridWidth}
@@ -739,7 +757,6 @@ export function SpectatorView({ backLabel, onBack }: Props) {
               />
             </div>
 
-            {/* FULL SCROLLABLE BATTLE LOG */}
             <div className="battle-controls-area">
               <div style={{ ...cardStyle, fontSize: 12 }}>
                 <div style={{ marginBottom: 6 }}>

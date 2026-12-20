@@ -14,6 +14,11 @@ import {
   BASE_TOP_SPEED,
   MAX_DROPPED_HAZARDS_PER_PLAYER,
   TURN_TIMEOUT_SECONDS,
+  MIN_ACTIVE_ACTIONS_FOR_SETTLEMENT,
+  MIN_TURNS_FOR_RAGE_QUIT_TIER,
+  WIN_CREDITS_REWARD,
+  DEFEAT_KILL_CREDITS_REWARD,
+  RAGE_QUIT_TIERS,
   STOCK_LOADOUTS,
   WEAPON_PROFILES,
   DEFAULT_SPAWNS,
@@ -41,6 +46,7 @@ interface VerifiedVehicleLoadout {
 interface VerifiedAuth {
   playerId: string;
   username: string;
+  wins: number;
   vehicle: VerifiedVehicleLoadout;
 }
 
@@ -56,7 +62,22 @@ interface MapQuadrant {
   yMax: number;
 }
 
-// Allows any characters; trims outer whitespace and rejects empty/spaces-only names
+interface PlayerTelemetry {
+  sessionId: string;
+  playerId: string;
+  username: string;
+  wins: number;
+  movesCount: number;
+  attacksCount: number;
+  ramsCount: number;
+  dropsCount: number;
+  damageDealt: number;
+  damageTaken: number;
+  activeTurnsParticipated: number;
+  eliminatedByActiveCombat: boolean;
+  leftBeforeDefeat: boolean;
+}
+
 function normalizeDriverName(raw?: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -120,8 +141,42 @@ export class BattleRoom extends Room {
   maxClients = 4;
   private turnTimer: ReturnType<typeof setTimeout> | null = null;
   private hasMatchLocked = false;
+  private hasSettled = false;
+  private telemetry = new Map<string, PlayerTelemetry>();
 
-  // Verify Supabase JWT, enforce unique Driver Name + 24h cooldown, and load owned starter/preferred vehicle
+  private getTelemetry(
+    sessionId: string,
+    playerId = "",
+    username = "Driver",
+    wins = 0
+  ): PlayerTelemetry {
+    let entry = this.telemetry.get(sessionId);
+    if (!entry) {
+      entry = {
+        sessionId,
+        playerId,
+        username,
+        wins,
+        movesCount: 0,
+        attacksCount: 0,
+        ramsCount: 0,
+        dropsCount: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        activeTurnsParticipated: 0,
+        eliminatedByActiveCombat: false,
+        leftBeforeDefeat: false,
+      };
+      this.telemetry.set(sessionId, entry);
+    }
+    return entry;
+  }
+
+  private isEligibleActivePlayer(t: PlayerTelemetry): boolean {
+    const actionSum = t.movesCount + t.attacksCount + t.ramsCount + t.dropsCount;
+    return actionSum >= MIN_ACTIVE_ACTIONS_FOR_SETTLEMENT;
+  }
+
   async onAuth(_client: Client, options: JoinOptions = {}): Promise<VerifiedAuth> {
     const token = options?.accessToken;
     if (!token) {
@@ -151,23 +206,15 @@ export class BattleRoom extends Room {
 
     if (saveError) {
       if (saveError.code === "23505" || /already taken/i.test(saveError.message || "")) {
-        throw new ServerError(
-          409,
-          "That Driver Name is already taken. Please choose another."
-        );
+        throw new ServerError(409, "That Driver Name is already taken. Please choose another.");
       }
       if (saveError.code === "P0001" || /every 24 hours/i.test(saveError.message || "")) {
-        throw new ServerError(
-          429,
-          saveError.message || "Driver Name can only be changed once every 24 hours."
-        );
+        throw new ServerError(429, saveError.message || "Driver Name can only be changed once every 24 hours.");
       }
       throw new ServerError(400, saveError.message || "Could not verify Driver Name.");
     }
 
-    const savedProfile = Array.isArray(savedProfileRows)
-      ? savedProfileRows[0]
-      : savedProfileRows;
+    const savedProfile = Array.isArray(savedProfileRows) ? savedProfileRows[0] : savedProfileRows;
 
     let vehicleId: string | null = savedProfile?.preferred_vehicle_id || null;
     if (!vehicleId) {
@@ -205,6 +252,7 @@ export class BattleRoom extends Room {
     return {
       playerId: data.user.id,
       username: typeof savedProfile?.username === "string" ? savedProfile.username : requestedName,
+      wins: Math.max(0, Number(savedProfile?.wins ?? 0)),
       vehicle: {
         vehicleId: vehicleRow?.id || String(vehicleId || ""),
         chassisCode: loadout.code,
@@ -260,6 +308,10 @@ export class BattleRoom extends Room {
       this.state.hazards.push(tile);
       actor.hasDropped = true;
       actor.dropAmmo = Math.max(0, actor.dropAmmo - 1);
+
+      const tel = this.getTelemetry(client.sessionId, actor.playerId, actor.username);
+      tel.dropsCount += 1;
+
       this.activateMatchOnFirstAction("hazard drop");
       this.logPublic(
         `${actor.username} dropped ${dropKind.toUpperCase()} at (${spot.x},${spot.y}) (${actor.dropAmmo} ammo left).`
@@ -342,27 +394,45 @@ export class BattleRoom extends Room {
       const targetArmorVal = Number(target[targetSide] ?? 0);
       (target[targetSide] as number) = Math.max(0, targetArmorVal - Math.ceil(dmgToTarget * 0.5));
       this.recalculateAverageArmor(target);
-      target.hp = Math.max(0, target.hp - Math.max(4, dmgToTarget - Math.floor(targetArmorVal * 0.5)));
+      const actualTargetHpLoss = Math.min(
+        target.hp,
+        Math.max(4, dmgToTarget - Math.floor(targetArmorVal * 0.5))
+      );
+      target.hp = Math.max(0, target.hp - actualTargetHpLoss);
 
       rammer.frontArmor = Math.max(0, rammer.frontArmor - Math.ceil(dmgToRammer * 0.5));
       this.recalculateAverageArmor(rammer);
-      rammer.hp = Math.max(0, rammer.hp - Math.max(3, dmgToRammer - Math.floor(rammer.frontArmor * 0.5)));
+      const actualRammerHpLoss = Math.min(
+        rammer.hp,
+        Math.max(3, dmgToRammer - Math.floor(rammer.frontArmor * 0.5))
+      );
+      rammer.hp = Math.max(0, rammer.hp - actualRammerHpLoss);
+
+      const ramTel = this.getTelemetry(client.sessionId, rammer.playerId, rammer.username);
+      const tgtTel = this.getTelemetry(target.sessionId, target.playerId, target.username);
+      ramTel.ramsCount += 1;
+      ramTel.damageDealt += actualTargetHpLoss;
+      tgtTel.damageTaken += actualTargetHpLoss;
+      ramTel.damageTaken += actualRammerHpLoss;
+      tgtTel.damageDealt += actualRammerHpLoss;
 
       rammer.handlingStatus = Math.max(-6, rammer.handlingStatus - 1);
       const ctrl = this.runControlCheck(rammer, "ram impact");
 
       if (target.hp === 0) {
         target.eliminated = true;
+        tgtTel.eliminatedByActiveCombat = true;
         rammer.score += 1;
       }
       if (rammer.hp === 0) {
         rammer.eliminated = true;
+        ramTel.eliminatedByActiveCombat = true;
       }
       this.activateMatchOnFirstAction("ram");
       this.logPublic(
-        `${rammer.username} RAMMED ${target.username}! Dealt ${dmgToTarget} dmg (${targetSide.replace("Armor", "").toUpperCase()}), took ${dmgToRammer} recoil | ${ctrl}`
+        `${rammer.username} RAMMED ${target.username}! Dealt ${actualTargetHpLoss} dmg (${targetSide.replace("Armor", "").toUpperCase()}), took ${actualRammerHpLoss} recoil | ${ctrl}`
       );
-      this.checkMatchWinner();
+      this.checkMatchWinner("combat_ko");
     });
 
     this.onMessage("move", (client: Client, payload: { x: number; y: number }) => {
@@ -398,15 +468,18 @@ export class BattleRoom extends Room {
       actor.y = targetY;
       actor.hasMoved = true;
 
+      const actorTel = this.getTelemetry(client.sessionId, actor.playerId, actor.username);
+      actorTel.movesCount += 1;
+
       let controlNote = "";
       if (turnsMade > 0) {
         actor.handlingStatus = Math.max(-6, actor.handlingStatus - turnsMade);
         controlNote = ` | ${this.runControlCheck(actor, "turn")}`;
       }
-      const hazardNote = this.applyHazardOnTile(actor, targetX, targetY);
+      const hazardNote = this.applyHazardOnTile(actor, targetX, targetY, actorTel);
       this.activateMatchOnFirstAction("move");
       this.logPublic(`${actor.username} moved to (${targetX},${targetY})${controlNote}${hazardNote}`);
-      this.checkMatchWinner();
+      this.checkMatchWinner("combat_ko");
     });
 
     this.onMessage("attack", (client: Client, payload: { targetSessionId: string }) => {
@@ -456,6 +529,11 @@ export class BattleRoom extends Room {
       const dice = roll2dDetail();
       const totalRoll = dice.sum + totalModifier;
       attacker.hasAttacked = true;
+
+      const atkTel = this.getTelemetry(client.sessionId, attacker.playerId, attacker.username);
+      const tgtTel = this.getTelemetry(target.sessionId, target.playerId, target.username);
+      atkTel.attacksCount += 1;
+
       this.activateMatchOnFirstAction("attack");
 
       const rollHeader = `Roll: 2 Dice [${dice.d1}][${dice.d2}] is ${dice.sum} | Modifiers: ${modifierSummary} | Total : ${totalRoll} Rolled Needed: ${weapon.toHitTarget}+ | Target`;
@@ -476,14 +554,18 @@ export class BattleRoom extends Room {
       this.recalculateAverageArmor(target);
 
       const rawDamage = Math.round(diceSum * (attacker.attackPower / 30));
-      const damage = Math.max(8, rawDamage - Math.min(target.armor, sideArmorValue));
+      const damage = Math.min(target.hp, Math.max(8, rawDamage - Math.min(target.armor, sideArmorValue)));
       target.hp = Math.max(0, target.hp - damage);
+
+      atkTel.damageDealt += damage;
+      tgtTel.damageTaken += damage;
 
       const tireHit = rollDie() >= 5 ? 6 : 3;
       this.applyTireDamage(target, tireHit);
 
       if (target.hp === 0) {
         target.eliminated = true;
+        tgtTel.eliminatedByActiveCombat = true;
         attacker.score += 1;
       }
 
@@ -491,20 +573,26 @@ export class BattleRoom extends Room {
       this.logPublic(
         `${attacker.username} hit ${target.username} — ${rollHeader} (HIT ${sideLabel}) -> ${damage} HP (absorbed ${absorbed}) & ${tireHit} tire dmg`
       );
-      this.checkMatchWinner();
+      this.checkMatchWinner("combat_ko");
     });
 
     this.onMessage("end_turn", (client: Client) => {
       if (this.state.phase !== "playing") return;
       if (client.sessionId !== this.state.activeSessionId) return;
       const endingPlayer = this.state.players.get(client.sessionId);
-      if (endingPlayer && !endingPlayer.eliminated && this.state.scenario === "capture") {
-        if (endingPlayer.x >= 3 && endingPlayer.x <= 6 && endingPlayer.y >= 3 && endingPlayer.y <= 6) {
-          endingPlayer.score += 1;
-          this.logPublic(`${endingPlayer.username} held the center zone (+1 pt, total ${endingPlayer.score}).`);
+      if (endingPlayer && !endingPlayer.eliminated) {
+        const endTel = this.getTelemetry(client.sessionId, endingPlayer.playerId, endingPlayer.username);
+        if (this.isEligibleActivePlayer(endTel)) {
+          endTel.activeTurnsParticipated += 1;
+        }
+        if (this.state.scenario === "capture") {
+          if (endingPlayer.x >= 3 && endingPlayer.x <= 6 && endingPlayer.y >= 3 && endingPlayer.y <= 6) {
+            endingPlayer.score += 1;
+            this.logPublic(`${endingPlayer.username} held the center zone (+1 pt, total ${endingPlayer.score}).`);
+          }
         }
       }
-      this.checkMatchWinner();
+      this.checkMatchWinner("capture_objective");
       if (this.state.phase === "playing") {
         this.advanceTurn();
       }
@@ -589,6 +677,7 @@ export class BattleRoom extends Room {
     this.syncMoveRangeWithSpeed(car);
 
     this.state.players.set(client.sessionId, car);
+    this.getTelemetry(client.sessionId, car.playerId, car.username, verified?.wins ?? 0);
 
     if (this.state.phase === "waiting" && this.state.players.size >= 2) {
       this.state.phase = "playing";
@@ -612,6 +701,7 @@ export class BattleRoom extends Room {
     if (this.state.phase === "waiting") {
       if (leaving) {
         this.state.players.delete(client.sessionId);
+        this.telemetry.delete(client.sessionId);
       }
       if (this.state.players.size === 0) {
         removeMatch(this.roomId);
@@ -622,11 +712,16 @@ export class BattleRoom extends Room {
     }
 
     if (leaving) {
+      const wasAlive = !leaving.eliminated;
       leaving.eliminated = true;
+      const tel = this.getTelemetry(client.sessionId, leaving.playerId, leaving.username);
+      if (wasAlive && !tel.eliminatedByActiveCombat) {
+        tel.leftBeforeDefeat = true;
+      }
       this.logPublic(`${leaving.username} left the match.`);
     }
     if (this.state.phase === "playing") {
-      this.checkMatchWinner();
+      this.checkMatchWinner("player_left");
       if (this.state.phase === "playing" && this.state.activeSessionId === client.sessionId) {
         this.advanceTurn();
       }
@@ -636,6 +731,99 @@ export class BattleRoom extends Room {
   onDispose() {
     this.clearTurnTimer();
     removeMatch(this.roomId);
+  }
+
+  private async settleMatchOnce(
+    endReason: "combat_ko" | "capture_objective" | "player_left",
+    winnerSessionId: string
+  ) {
+    if (this.hasSettled) return;
+    this.hasSettled = true;
+
+    const allStats = Array.from(this.telemetry.values());
+    const activePlayers = allStats.filter((t) => this.isEligibleActivePlayer(t));
+    const winnerTel = winnerSessionId ? this.telemetry.get(winnerSessionId) : undefined;
+    const winnerIsActive = winnerTel ? this.isEligibleActivePlayer(winnerTel) : false;
+
+    const defeatedActiveOpponents = activePlayers.filter(
+      (p) => p.sessionId !== winnerSessionId && p.eliminatedByActiveCombat
+    );
+
+    let outcomeType: "defeat_win" | "rage_quit_tier" | "no_payout" = "no_payout";
+    const payouts: Array<{
+      playerId: string;
+      creditsAwarded: number;
+      isWinner: boolean;
+      defeatedCount: number;
+      reason: string;
+    }> = [];
+
+    if (
+      winnerSessionId &&
+      winnerIsActive &&
+      defeatedActiveOpponents.length >= 1 &&
+      (endReason === "combat_ko" || endReason === "capture_objective")
+    ) {
+      outcomeType = "defeat_win";
+      const totalCredits =
+        WIN_CREDITS_REWARD + defeatedActiveOpponents.length * DEFEAT_KILL_CREDITS_REWARD;
+      payouts.push({
+        playerId: winnerTel!.playerId,
+        creditsAwarded: totalCredits,
+        isWinner: true,
+        defeatedCount: defeatedActiveOpponents.length,
+        reason: `Win + ${defeatedActiveOpponents.length} KO(s)`,
+      });
+      this.logPublic(
+        `Settlement: ${winnerTel!.username} earned +${totalCredits} CR (${WIN_CREDITS_REWARD} win + ${defeatedActiveOpponents.length * DEFEAT_KILL_CREDITS_REWARD} KO).`
+      );
+    } else if (endReason === "player_left") {
+      const remainingActive = activePlayers.filter((p) => {
+        const car = this.state.players.get(p.sessionId);
+        return Boolean(car && !car.eliminated && !p.leftBeforeDefeat);
+      });
+
+      for (const rem of remainingActive) {
+        if (rem.activeTurnsParticipated < MIN_TURNS_FOR_RAGE_QUIT_TIER) continue;
+        const matchedTier = RAGE_QUIT_TIERS.find(
+          (tier) => this.state.turnNumber >= tier.minTurns || rem.damageDealt >= tier.minDamage
+        );
+        if (!matchedTier) continue;
+        outcomeType = "rage_quit_tier";
+        payouts.push({
+          playerId: rem.playerId,
+          creditsAwarded: matchedTier.credits,
+          isWinner: false,
+          defeatedCount: 0,
+          reason: matchedTier.label,
+        });
+        this.logPublic(
+          `Settlement: ${rem.username} received +${matchedTier.credits} CR (${matchedTier.label} rage-quit consolation).`
+        );
+      }
+
+      if (payouts.length === 0) {
+        this.logPublic(
+          "Settlement: No credits awarded (opponent left before defeat or activity threshold not met)."
+        );
+      }
+    } else {
+      this.logPublic("Settlement: No credits awarded (no qualifying active opponent defeated).");
+    }
+
+    const winnerPlayerId = outcomeType === "defeat_win" && winnerTel ? winnerTel.playerId : null;
+
+    const { error } = await supabaseAdmin.rpc("settle_match_rewards", {
+      p_room_id: this.roomId,
+      p_scenario: this.state.scenario,
+      p_outcome_type: outcomeType,
+      p_winner_player_id: winnerPlayerId,
+      p_turns_played: this.state.turnNumber,
+      p_payouts: payouts,
+    });
+    if (error) {
+      console.error(`settle_match_rewards RPC error for ${this.roomId}:`, error);
+    }
   }
 
   private publishSnapshot() {
@@ -661,12 +849,12 @@ export class BattleRoom extends Room {
       hazards.push({ x: h.x, y: h.y, kind: h.kind });
     });
 
-    // Exclude playerId/emails completely from spectator payloads and sort by seatOrder
     const players: SpectatorPlayerView[] = Array.from(this.state.players.values())
       .sort((a, b) => a.seatOrder - b.seatOrder)
       .map((p) => ({
         sessionId: p.sessionId,
         username: p.username,
+        wins: this.telemetry.get(p.sessionId)?.wins ?? 0,
         loadoutCode: p.loadoutCode || "interceptor",
         weaponCode: p.weaponCode || "mg",
         maxWeaponRange: p.maxWeaponRange ?? 3,
@@ -725,7 +913,6 @@ export class BattleRoom extends Room {
     });
   }
 
-  // Spawn 0-3 each of oil, spikes, and boost; keep multiples in different quadrants and off player spawns
   private generateRandomHazards() {
     const gridW = this.state.gridWidth;
     const gridH = this.state.gridHeight;
@@ -740,19 +927,11 @@ export class BattleRoom extends Room {
     ];
 
     const blocked = new Set<string>();
-    for (const obs of DEFAULT_OBSTACLES) {
-      blocked.add(`${obs.x},${obs.y}`);
-    }
-    for (const spawn of DEFAULT_SPAWNS) {
-      blocked.add(`${spawn.x},${spawn.y}`);
-    }
+    for (const obs of DEFAULT_OBSTACLES) blocked.add(`${obs.x},${obs.y}`);
+    for (const spawn of DEFAULT_SPAWNS) blocked.add(`${spawn.x},${spawn.y}`);
 
     const hazardKinds: Array<"oil" | "spikes" | "boost"> = ["oil", "spikes", "boost"];
-    const counts: Record<"oil" | "spikes" | "boost", number> = {
-      oil: 0,
-      spikes: 0,
-      boost: 0,
-    };
+    const counts: Record<"oil" | "spikes" | "boost", number> = { oil: 0, spikes: 0, boost: 0 };
 
     for (const kind of hazardKinds) {
       const targetCount = Math.floor(Math.random() * 4);
@@ -762,9 +941,7 @@ export class BattleRoom extends Room {
         const candidates: Array<{ x: number; y: number }> = [];
         for (let y = quad.yMin; y <= quad.yMax; y++) {
           for (let x = quad.xMin; x <= quad.xMax; x++) {
-            if (!blocked.has(`${x},${y}`)) {
-              candidates.push({ x, y });
-            }
+            if (!blocked.has(`${x},${y}`)) candidates.push({ x, y });
           }
         }
         if (candidates.length === 0) continue;
@@ -837,9 +1014,7 @@ export class BattleRoom extends Room {
   private syncTireLimits(car: CarPlayer) {
     const tireSpeedPenalty = car.tiresBlown * 10;
     car.maxSpeed = Math.max(20, BASE_TOP_SPEED - tireSpeedPenalty);
-    if (car.speed > car.maxSpeed) {
-      car.speed = car.maxSpeed;
-    }
+    if (car.speed > car.maxSpeed) car.speed = car.maxSpeed;
   }
 
   private syncMoveRangeWithSpeed(car: CarPlayer, extraDelta: number = 0) {
@@ -911,7 +1086,7 @@ export class BattleRoom extends Room {
     this.syncMoveRangeWithSpeed(car);
   }
 
-  private applyHazardOnTile(car: CarPlayer, x: number, y: number): string {
+  private applyHazardOnTile(car: CarPlayer, x: number, y: number, tel?: PlayerTelemetry): string {
     const found = this.state.hazards.find((h) => h.x === x && h.y === y);
     if (!found) {
       car.lastTerrain = "none";
@@ -923,12 +1098,19 @@ export class BattleRoom extends Room {
       this.syncMoveRangeWithSpeed(car, -1);
       car.handlingStatus = Math.max(-6, car.handlingStatus - 1);
       return " | Hit OIL (-1 move, -1 HS)";
-    } else if (found.kind === "spikes") {
-      car.hp = Math.max(0, car.hp - 8);
+    }
+    if (found.kind === "spikes") {
+      const hpLoss = Math.min(car.hp, 8);
+      car.hp = Math.max(0, car.hp - hpLoss);
+      if (tel) tel.damageTaken += hpLoss;
       this.applyTireDamage(car, 6);
-      if (car.hp === 0) car.eliminated = true;
+      if (car.hp === 0) {
+        car.eliminated = true;
+        if (tel) tel.eliminatedByActiveCombat = true;
+      }
       return " | Hit SPIKES (-8 HP, 6 tire dmg)";
-    } else if (found.kind === "boost") {
+    }
+    if (found.kind === "boost") {
       car.speed = Math.min(car.maxSpeed, car.speed + 10);
       this.syncMoveRangeWithSpeed(car, 1);
       return " | Hit BOOST (+10 mph, +1 move)";
@@ -937,9 +1119,7 @@ export class BattleRoom extends Room {
   }
 
   private isTileWalkable(x: number, y: number): boolean {
-    if (x < 0 || y < 0 || x >= this.state.gridWidth || y >= this.state.gridHeight) {
-      return false;
-    }
+    if (x < 0 || y < 0 || x >= this.state.gridWidth || y >= this.state.gridHeight) return false;
     for (const obs of this.state.obstacles) {
       if (obs.x === x && obs.y === y) return false;
     }
@@ -954,14 +1134,13 @@ export class BattleRoom extends Room {
       .filter((p) => !p.eliminated)
       .sort((a, b) => a.seatOrder - b.seatOrder);
     if (alive.length <= 1) {
-      this.checkMatchWinner();
+      this.checkMatchWinner("player_left");
       return;
     }
     const currentIndex = alive.findIndex((p) => p.sessionId === this.state.activeSessionId);
     const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % alive.length;
-    if (nextIndex === 0) {
-      this.state.turnNumber += 1;
-    }
+    if (nextIndex === 0) this.state.turnNumber += 1;
+
     const nextPlayer = alive[nextIndex];
     nextPlayer.hasMoved = false;
     nextPlayer.hasAttacked = false;
@@ -983,10 +1162,13 @@ export class BattleRoom extends Room {
     this.publishSnapshot();
   }
 
-  private checkMatchWinner() {
+  private checkMatchWinner(endReason: "combat_ko" | "capture_objective" | "player_left") {
     if (this.state.phase !== "playing") return;
+
     if (this.state.scenario === "capture") {
-      const leader = Array.from(this.state.players.values()).find((p) => !p.eliminated && p.score >= 5);
+      const leader = Array.from(this.state.players.values()).find(
+        (p) => !p.eliminated && p.score >= 5
+      );
       if (leader) {
         this.state.phase = "finished";
         this.state.winnerSessionId = leader.sessionId;
@@ -996,19 +1178,23 @@ export class BattleRoom extends Room {
         this.hasMatchLocked = true;
         this.lockRoomSafely();
         this.logPublic(`Match Over! Winner: ${leader.username}!`);
+        void this.settleMatchOnce(endReason, leader.sessionId);
         return;
       }
     }
+
     const alive = Array.from(this.state.players.values()).filter((p) => !p.eliminated);
     if (alive.length === 1) {
+      const winner = alive[0];
       this.state.phase = "finished";
-      this.state.winnerSessionId = alive[0].sessionId;
-      this.state.winnerUsername = alive[0].username;
+      this.state.winnerSessionId = winner.sessionId;
+      this.state.winnerUsername = winner.username;
       this.state.turnDeadlineMs = 0;
       this.clearTurnTimer();
       this.hasMatchLocked = true;
       this.lockRoomSafely();
-      this.logPublic(`Match Over! Winner: ${alive[0].username}!`);
+      this.logPublic(`Match Over! Winner: ${winner.username}!`);
+      void this.settleMatchOnce(endReason, winner.sessionId);
     }
   }
 }
