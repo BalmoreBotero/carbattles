@@ -197,7 +197,7 @@ export function BattleCanvas({
     const selfPlayer = pList.find((p) => p.isSelf);
     const moveRange = selfPlayer?.moveRange ?? 3;
 
-    // 1. Alternating shaded grid tiles + subtle reachability highlights + textured obstacles
+    // 1. Alternating shaded grid tiles, subtle reachability highlights, and beveled blocks
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const isBlocked = obsList.some((o) => o.x === x && o.y === y);
@@ -212,28 +212,30 @@ export function BattleCanvas({
         const tile = new Graphics();
         tile.rect(x * tileSize, y * tileSize, tileSize, tileSize);
 
+        if (isReachable) {
+          tile.fill({ color: isAlt ? 0x22384d : 0x1c3044 });
+          tile.stroke({ color: 0x3b6998, width: 1 });
+        } else {
+          tile.fill({ color: isAlt ? 0x1e242d : 0x191f28 });
+          tile.stroke({ color: 0x2c333f, width: 1 });
+        }
+
         if (isBlocked) {
-          tile.fill({ color: 0x262c36 });
-          tile.stroke({ color: 0x484f58, width: 1 });
-          const pad = Math.max(4, Math.floor(tileSize * 0.14));
+          const pad = Math.max(4, Math.floor(tileSize * 0.12));
+          const bw = tileSize - pad * 2;
+          const bh = tileSize - pad * 2;
+          tile.roundRect(x * tileSize + pad, y * tileSize + pad, bw, bh, 6);
+          tile.fill({ color: 0x5a6270 });
+          tile.stroke({ color: 0x7c8696, width: 1.5 });
+          const innerPad = Math.max(3, Math.floor(bw * 0.18));
           tile.roundRect(
-            x * tileSize + pad,
-            y * tileSize + pad,
-            tileSize - pad * 2,
-            tileSize - pad * 2,
+            x * tileSize + pad + innerPad,
+            y * tileSize + pad + innerPad,
+            bw - innerPad * 2,
+            bh - innerPad * 2,
             4
           );
-          tile.fill({ color: 0x3b4350 });
-          tile.stroke({ color: 0x6e7681, width: 1 });
-          tile.moveTo(x * tileSize + pad + 2, y * tileSize + tileSize - pad - 2);
-          tile.lineTo(x * tileSize + tileSize - pad - 2, y * tileSize + pad + 2);
-          tile.stroke({ color: 0x161b22, width: 1.5, alpha: 0.7 });
-        } else if (isReachable) {
-          tile.fill({ color: isAlt ? 0x1d3b59 : 0x17314b, alpha: 0.95 });
-          tile.stroke({ color: 0x58a6ff, width: 1, alpha: 0.55 });
-        } else {
-          tile.fill({ color: isAlt ? 0x161b24 : 0x12161e });
-          tile.stroke({ color: 0x212834, width: 1 });
+          tile.fill({ color: 0x677080, alpha: 0.55 });
         }
 
         if (!isBlocked) {
@@ -245,16 +247,10 @@ export function BattleCanvas({
       }
     }
 
-    // 2. Center capture zone outline
-    const zone = new Graphics();
-    zone.rect(3 * tileSize, 3 * tileSize, 4 * tileSize, 4 * tileSize);
-    zone.stroke({ color: 0xd29922, width: 1.5, alpha: 0.35 });
-    app.stage.addChild(zone);
-
-    // 3. Compass markers (N, E, S, W)
+    // 2. Compass labels (N, E, S, W) matching reference screenshot
     const compassStyle = new TextStyle({
-      fontSize: Math.max(10, Math.floor(tileSize * 0.24)),
-      fill: 0x8b949e,
+      fontSize: Math.max(10, Math.floor(tileSize * 0.25)),
+      fill: 0x9ba3b0,
       fontWeight: "bold",
     });
     const north = new Text({ text: "N", style: compassStyle });
@@ -267,66 +263,87 @@ export function BattleCanvas({
     east.position.set(boardWidth - east.width - 4, boardHeight / 2 - east.height / 2);
     app.stage.addChild(north, south, west, east);
 
-    // 4. Detailed hazard tiles (OIL, SPIKES, BOOST + badge labels)
+    // 3. Detailed hazard cards (OIL puddle, 5-spike SPIKES cluster, double-chevron BOOST)
     for (const h of hazList) {
       const tx = h.x * tileSize;
       const ty = h.y * tileSize;
       const cx = tx + tileSize / 2;
-      const cy = ty + tileSize / 2;
+      const pad = Math.max(3, Math.floor(tileSize * 0.08));
+      const boxW = tileSize - pad * 2;
+      const boxH = tileSize - pad * 2;
       const hg = new Graphics();
 
       if (h.kind === "oil") {
-        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
-        hg.fill({ color: 0x241d12, alpha: 0.92 });
-        hg.stroke({ color: 0x9e6a03, width: 1 });
-        hg.ellipse(cx, cy - 2, tileSize * 0.26, tileSize * 0.14);
-        hg.fill({ color: 0x0b0f17 });
-        hg.stroke({ color: 0x484f58, width: 1 });
+        hg.roundRect(tx + pad, ty + pad, boxW, boxH, 7);
+        hg.fill({ color: 0x2a2214, alpha: 0.96 });
+        const cy = ty + boxH * 0.44 + pad * 0.4;
+        hg.ellipse(cx, cy, boxW * 0.36, boxH * 0.24);
+        hg.fill({ color: 0x0b0e14 });
+        hg.ellipse(cx - boxW * 0.08, cy - boxH * 0.05, boxW * 0.12, boxH * 0.06);
+        hg.fill({ color: 0x3a414d, alpha: 0.7 });
       } else if (h.kind === "spikes") {
-        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
-        hg.fill({ color: 0x381619, alpha: 0.92 });
-        hg.stroke({ color: 0xda3633, width: 1 });
-        const triW = Math.max(4, tileSize * 0.14);
-        const triH = Math.max(5, tileSize * 0.18);
-        for (const offset of [-triW * 1.4, 0, triW * 1.4]) {
+        hg.roundRect(tx + pad, ty + pad, boxW, boxH, 7);
+        hg.fill({ color: 0x45181b, alpha: 0.96 });
+        const topRowY = ty + pad + boxH * 0.33;
+        const botRowY = ty + pad + boxH * 0.56;
+        const sW = Math.max(3.5, boxW * 0.13);
+        const sH = Math.max(4.5, boxH * 0.17);
+        for (const ox of [-boxW * 0.2, 0, boxW * 0.2]) {
           hg.poly([
-            cx + offset,
-            cy - triH * 0.85,
-            cx + offset + triW * 0.65,
-            cy + triH * 0.35,
-            cx + offset - triW * 0.65,
-            cy + triH * 0.35,
+            cx + ox,
+            topRowY - sH * 0.55,
+            cx + ox + sW * 0.65,
+            topRowY + sH * 0.45,
+            cx + ox - sW * 0.65,
+            topRowY + sH * 0.45,
           ]);
-          hg.fill({ color: 0xff7b72 });
+          hg.fill({ color: 0xd0d7de });
+        }
+        for (const ox of [-boxW * 0.11, boxW * 0.11]) {
+          hg.poly([
+            cx + ox,
+            botRowY - sH * 0.5,
+            cx + ox + sW * 0.6,
+            botRowY + sH * 0.45,
+            cx + ox - sW * 0.6,
+            botRowY + sH * 0.45,
+          ]);
+          hg.fill({ color: 0xd0d7de });
         }
       } else {
-        hg.roundRect(tx + 4, ty + 4, tileSize - 8, tileSize - 8, 6);
-        hg.fill({ color: 0x132f21, alpha: 0.92 });
-        hg.stroke({ color: 0x2ea043, width: 1 });
-        const ch = Math.max(5, tileSize * 0.16);
-        hg.moveTo(cx - ch, cy + 1);
-        hg.lineTo(cx, cy - ch + 1);
-        hg.lineTo(cx + ch, cy + 1);
-        hg.stroke({ color: 0x7ee787, width: 2 });
+        hg.roundRect(tx + pad, ty + pad, boxW, boxH, 7);
+        hg.fill({ color: 0x163827, alpha: 0.96 });
+        const chW = Math.max(5, boxW * 0.22);
+        const chH = Math.max(3.5, boxH * 0.12);
+        const c1 = ty + pad + boxH * 0.34;
+        const c2 = ty + pad + boxH * 0.54;
+        hg.moveTo(cx - chW, c1 + chH * 0.5);
+        hg.lineTo(cx, c1 - chH * 0.5);
+        hg.lineTo(cx + chW, c1 + chH * 0.5);
+        hg.stroke({ color: 0x3fb950, width: 2.2 });
+        hg.moveTo(cx - chW, c2 + chH * 0.5);
+        hg.lineTo(cx, c2 - chH * 0.5);
+        hg.lineTo(cx + chW, c2 + chH * 0.5);
+        hg.stroke({ color: 0x3fb950, width: 2.2 });
       }
       app.stage.addChild(hg);
 
       const labelText = h.kind === "oil" ? "OIL" : h.kind === "spikes" ? "SPIKES" : "BOOST";
       const labelColor =
-        h.kind === "oil" ? 0xf2cc60 : h.kind === "spikes" ? 0xffa198 : 0x7ee787;
+        h.kind === "oil" ? 0xe3b341 : h.kind === "spikes" ? 0xf85149 : 0x3fb950;
       const hLabel = new Text({
         text: labelText,
         style: new TextStyle({
-          fontSize: Math.max(7, Math.floor(tileSize * 0.17)),
+          fontSize: Math.max(7, Math.floor(tileSize * 0.19)),
           fill: labelColor,
           fontWeight: "bold",
         }),
       });
-      hLabel.position.set(cx - hLabel.width / 2, ty + tileSize - hLabel.height - 2);
+      hLabel.position.set(cx - hLabel.width / 2, ty + boxH + pad - hLabel.height - 2);
       app.stage.addChild(hLabel);
     }
 
-    // 5. Phase D2 Vehicles: distinct chassis silhouettes, 3-zone hood & roof, armor thickness, dual weapons
+    // 4. Phase D2 Vehicles: distinct chassis silhouettes, 3-zone hood & roof, armor thickness, dual weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -447,40 +464,34 @@ export function BattleCanvas({
 
       app.stage.addChild(carContainer);
 
-      // 6. Floating driver name + facing + HP badge above vehicle (clamped to board edges)
-      const shortName = p.username.split("@")[0].slice(0, 10);
-      const badgeLabel = `${shortName} [${p.facing || "E"}] ${p.hp}`;
-      const badgeText = new Text({
-        text: badgeLabel,
+      // 5. Floating driver label pill matching screenshot (YOU [E] 100 / name)
+      const shortName = p.isSelf ? "YOU" : p.username.split("@")[0].slice(0, 9);
+      const pillLabel = `${shortName} [${p.facing || "E"}] ${p.hp}`;
+      const labelText = new Text({
+        text: pillLabel,
         style: new TextStyle({
-          fontSize: Math.max(8, Math.floor(tileSize * 0.2)),
-          fill: p.isSelf ? 0x7ee787 : 0xf0f6fc,
+          fontSize: Math.max(8, Math.floor(tileSize * 0.21)),
+          fill: 0xf0f6fc,
           fontWeight: "bold",
         }),
       });
-      const badgePadX = 4;
-      const badgeW = badgeText.width + badgePadX * 2;
-      const badgeH = badgeText.height + 2;
-      const badgeX = Math.max(
-        2,
-        Math.min(boardWidth - badgeW - 2, cx - badgeW / 2)
-      );
-      const badgeY = Math.max(
-        2,
-        Math.min(boardHeight - badgeH - 2, p.y * tileSize - badgeH - 2)
-      );
+      const padX = 5;
+      const pillW = labelText.width + padX * 2;
+      const pillH = labelText.height + 3;
+      const pillX = Math.max(2, Math.min(boardWidth - pillW - 2, cx - pillW / 2));
+      const pillY = Math.max(2, Math.min(boardHeight - pillH - 2, p.y * tileSize - pillH - 3));
 
-      const badgeBg = new Graphics();
-      badgeBg.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
-      badgeBg.fill({ color: 0x0d1117, alpha: 0.92 });
-      badgeBg.stroke({
-        color: p.isSelf ? 0x3fb950 : p.isActive ? 0xf0a52a : 0x484f58,
-        width: 1,
+      const pillBg = new Graphics();
+      pillBg.roundRect(pillX, pillY, pillW, pillH, 5);
+      pillBg.fill({ color: 0x0d1117, alpha: 0.92 });
+      pillBg.stroke({
+        color: p.isSelf ? 0x2ea043 : fallbackColor,
+        width: 1.5,
       });
-      app.stage.addChild(badgeBg);
+      app.stage.addChild(pillBg);
 
-      badgeText.position.set(badgeX + badgePadX, badgeY + 1);
-      app.stage.addChild(badgeText);
+      labelText.position.set(pillX + padX, pillY + 1.5);
+      app.stage.addChild(labelText);
     });
   };
 
@@ -496,7 +507,7 @@ export function BattleCanvas({
       .init({
         width: Math.max(240, container.clientWidth || 360),
         height: Math.max(240, container.clientWidth || 360),
-        backgroundColor: 0x0d1117,
+        backgroundColor: 0x161b22,
         antialias: true,
       })
       .then(() => {
@@ -537,7 +548,7 @@ export function BattleCanvas({
         borderRadius: 10,
         overflow: "hidden",
         border: "1px solid #30363d",
-        backgroundColor: "#0d1117",
+        backgroundColor: "#161b22",
       }}
     />
   );
