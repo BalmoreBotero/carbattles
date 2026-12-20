@@ -17,7 +17,7 @@ export class SpectatorRoom extends Room {
 
   private buildPendingMatches(): PendingMatchSummary[] {
     return getActiveMatchSummaries()
-      .filter((m) => m.phase === "waiting" && m.playerCount < m.maxClients)
+      .filter((m) => !m.isLocked && m.playerCount < m.maxClients)
       .map((m) => ({
         ...m,
         inviteUrlPath: `/?invite=${encodeURIComponent(m.roomId)}`,
@@ -80,11 +80,11 @@ export class SpectatorRoom extends Room {
         });
         return;
       }
-      if (snap.phase !== "waiting") {
+      if (snap.isLocked || snap.phase === "finished") {
         client.send("invite_status", {
           roomId,
           valid: false,
-          message: "This match has already started or finished.",
+          message: "This match has already locked or finished.",
         });
         return;
       }

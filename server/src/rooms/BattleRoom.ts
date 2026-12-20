@@ -843,6 +843,7 @@ export class BattleRoom extends Room {
     updateMatchSnapshot({
       roomId: this.roomId,
       phase,
+      isLocked: Boolean(this.hasMatchLocked || this.locked),
       scenario: this.state.scenario || "ffa",
       gridWidth: this.state.gridWidth,
       gridHeight: this.state.gridHeight,

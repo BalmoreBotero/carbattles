@@ -47,6 +47,7 @@ export interface SpectatorPlayerView {
 export interface MatchSummary {
   roomId: string;
   phase: "waiting" | "playing";
+  isLocked: boolean;
   scenario: string;
   turnNumber: number;
   playerCount: number;
@@ -57,6 +58,7 @@ export interface MatchSummary {
 export interface MatchSnapshot {
   roomId: string;
   phase: MatchPhase;
+  isLocked?: boolean;
   scenario: string;
   gridWidth: number;
   gridHeight: number;
@@ -100,7 +102,7 @@ function buildSummarySignature(snapshot: MatchSnapshot): string {
   const playerSig = snapshot.players
     .map((p) => `${p.username}:${p.wins}:${p.eliminated ? 1 : 0}`)
     .join(",");
-  return `${snapshot.phase}|${snapshot.scenario}|${snapshot.turnNumber}|${snapshot.players.length}|${playerSig}`;
+  return `${snapshot.phase}|${snapshot.isLocked ? 1 : 0}|${snapshot.scenario}|${snapshot.turnNumber}|${snapshot.players.length}|${playerSig}`;
 }
 
 export function subscribeMatchRegistry(listener: RegistryListener): () => void {
@@ -122,6 +124,7 @@ export function getMatchLogs(roomId: string): string[] {
 export function updateMatchSnapshot(snapshotWithoutLog: Omit<MatchSnapshot, "battleLog">) {
   const fullSnapshot: MatchSnapshot = {
     ...snapshotWithoutLog,
+    isLocked: Boolean(snapshotWithoutLog.isLocked),
     battleLog: [...getMatchLogs(snapshotWithoutLog.roomId)],
   };
 
@@ -155,6 +158,7 @@ export function getActiveMatchSummaries(): MatchSummary[] {
     list.push({
       roomId: snap.roomId,
       phase: snap.phase,
+      isLocked: Boolean(snap.isLocked),
       scenario: snap.scenario,
       turnNumber: snap.turnNumber,
       playerCount: snap.players.length,
