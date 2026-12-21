@@ -1,5 +1,6 @@
 import { Assets, Texture } from "pixi.js";
 import interceptorHullUrl from "../assets/vehicles/interceptor.png";
+import interceptorMaskUrl from "../assets/vehicles/interceptor_overlay_mask.png";
 import bruiserHullUrl from "../assets/vehicles/bruiser.png";
 import scoutHullUrl from "../assets/vehicles/scout.png";
 
@@ -10,6 +11,10 @@ export type FacingCode = "N" | "E" | "S" | "W";
 export interface VehicleVisualSpec {
   chassisCode?: string | null;
   facing?: FacingCode | string | null;
+  /** Garage store paint-slot gate: false keeps stock/unpainted look */
+  overlayUnlocked?: boolean | null;
+  /** Optional explicit paint-slot count (0 = locked, 1..6 = unlocked zones) */
+  unlockedPaintSlots?: number | null;
   roofColors?: [string, string, string] | null;
   hoodColors?: [string, string, string] | null;
   weaponCode?: string | null;
@@ -21,8 +26,10 @@ export interface VehicleVisualSpec {
 }
 
 export interface ChassisOverlayCalibration {
-  /** Preview SVG (128x128 viewBox) normalized coordinates */
+  /** Neutral white-only alpha mask (never color-baked) */
+  maskAsset?: string;
   preview: {
+    hullScalePct: number;
     hood: { x: number; y: number; width: number; height: number; rx: number };
     roof: { x: number; y: number; width: number; height: number; rx: number };
     weaponSingle: { x: number; y: number; scale: number };
@@ -31,8 +38,8 @@ export interface ChassisOverlayCalibration {
       bottom: { x: number; y: number; scale: number };
     };
   };
-  /** BattleCanvas local container ratios relative to halfLen / halfWid */
   board: {
+    spriteScale: number;
     hoodStartRatio: number;
     hoodWidthRatio: number;
     hoodHeightRatio: number;
@@ -44,16 +51,19 @@ export interface ChassisOverlayCalibration {
   };
 }
 
+/** Default free-vehicle data colors: blue across all 6 hood/roof regions */
+export const DEFAULT_FREE_BLUE_COLORS: [string, string, string] = [
+  "#3b82f6",
+  "#2563eb",
+  "#1d4ed8",
+];
+
 export const DEFAULT_ROOF_COLORS: [string, string, string] = [
-  "#3fb950",
-  "#2ea043",
-  "#1b3f36",
+  ...DEFAULT_FREE_BLUE_COLORS,
 ];
 
 export const DEFAULT_HOOD_COLORS: [string, string, string] = [
-  "#3fb950",
-  "#58a6ff",
-  "#11161d",
+  ...DEFAULT_FREE_BLUE_COLORS,
 ];
 
 export const CHASSIS_ASSET_MANIFEST: Record<ChassisCode, string> = {
@@ -62,76 +72,85 @@ export const CHASSIS_ASSET_MANIFEST: Record<ChassisCode, string> = {
   scout: scoutHullUrl,
 };
 
-/**
- * Calibrated for left-facing (-X) hulls inside a 128x128 square frame.
- * `interceptor` is tuned to match the muscle coupe hood/cabin proportions;
- * `bruiser` and `scout` keep dedicated entries for the next tuning pass.
- */
 export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCalibration> = {
   interceptor: {
+    maskAsset: interceptorMaskUrl,
     preview: {
-      hood: { x: 24, y: 49, width: 32, height: 30, rx: 3 },
-      roof: { x: 74, y: 50, width: 25, height: 28, rx: 3 },
-      weaponSingle: { x: 64, y: 64, scale: 0.72 },
+      hullScalePct: 92,
+      hood: { x: 15, y: 33, width: 39, height: 62, rx: 4 },
+      roof: { x: 62, y: 39, width: 49, height: 49, rx: 4 },
+      weaponSingle: { x: 58, y: 64, scale: 0.62 },
       weaponDual: {
-        top: { x: 64, y: 47, scale: 0.65 },
-        bottom: { x: 64, y: 81, scale: 0.65 },
+        top: { x: 58, y: 45, scale: 0.56 },
+        bottom: { x: 58, y: 83, scale: 0.56 },
       },
     },
     board: {
-      hoodStartRatio: -0.84,
-      hoodWidthRatio: 0.64,
-      hoodHeightRatio: 0.78,
-      roofStartRatio: 0.24,
-      roofWidthRatio: 0.52,
-      roofHeightRatio: 0.72,
-      weaponXRatio: 0.04,
-      weaponDualYRatio: 0.42,
+      spriteScale: 1.0,
+      hoodStartRatio: -0.98,
+      hoodWidthRatio: 0.86,
+      hoodHeightRatio: 1.24,
+      roofStartRatio: 0.08,
+      roofWidthRatio: 0.86,
+      roofHeightRatio: 1.04,
+      weaponXRatio: -0.02,
+      weaponDualYRatio: 0.44,
     },
   },
   bruiser: {
     preview: {
-      hood: { x: 22, y: 47, width: 34, height: 34, rx: 2 },
-      roof: { x: 72, y: 48, width: 28, height: 32, rx: 2 },
-      weaponSingle: { x: 64, y: 64, scale: 0.78 },
+      hullScalePct: 88,
+      hood: { x: 20, y: 43, width: 36, height: 42, rx: 2 },
+      roof: { x: 68, y: 44, width: 34, height: 40, rx: 2 },
+      weaponSingle: { x: 64, y: 64, scale: 0.74 },
       weaponDual: {
-        top: { x: 64, y: 46, scale: 0.68 },
-        bottom: { x: 64, y: 82, scale: 0.68 },
+        top: { x: 64, y: 46, scale: 0.65 },
+        bottom: { x: 64, y: 82, scale: 0.65 },
       },
     },
     board: {
-      hoodStartRatio: -0.86,
-      hoodWidthRatio: 0.68,
-      hoodHeightRatio: 0.82,
-      roofStartRatio: 0.22,
-      roofWidthRatio: 0.58,
-      roofHeightRatio: 0.78,
+      spriteScale: 0.94,
+      hoodStartRatio: -0.88,
+      hoodWidthRatio: 0.72,
+      hoodHeightRatio: 0.86,
+      roofStartRatio: 0.2,
+      roofWidthRatio: 0.62,
+      roofHeightRatio: 0.82,
       weaponXRatio: 0.02,
       weaponDualYRatio: 0.44,
     },
   },
   scout: {
     preview: {
-      hood: { x: 26, y: 51, width: 28, height: 26, rx: 3 },
-      roof: { x: 72, y: 51, width: 26, height: 26, rx: 4 },
-      weaponSingle: { x: 64, y: 64, scale: 0.72 },
+      hullScalePct: 88,
+      hood: { x: 22, y: 47, width: 32, height: 34, rx: 3 },
+      roof: { x: 68, y: 48, width: 30, height: 32, rx: 4 },
+      weaponSingle: { x: 64, y: 64, scale: 0.7 },
       weaponDual: {
-        top: { x: 64, y: 49, scale: 0.64 },
-        bottom: { x: 64, y: 79, scale: 0.64 },
+        top: { x: 64, y: 49, scale: 0.62 },
+        bottom: { x: 64, y: 79, scale: 0.62 },
       },
     },
     board: {
-      hoodStartRatio: -0.8,
-      hoodWidthRatio: 0.58,
-      hoodHeightRatio: 0.7,
-      roofStartRatio: 0.2,
-      roofWidthRatio: 0.56,
-      roofHeightRatio: 0.7,
+      spriteScale: 0.94,
+      hoodStartRatio: -0.82,
+      hoodWidthRatio: 0.62,
+      hoodHeightRatio: 0.74,
+      roofStartRatio: 0.18,
+      roofWidthRatio: 0.58,
+      roofHeightRatio: 0.72,
       weaponXRatio: 0.03,
       weaponDualYRatio: 0.4,
     },
   },
 };
+
+export function isOverlayActive(spec: VehicleVisualSpec): boolean {
+  if (typeof spec.unlockedPaintSlots === "number") {
+    return spec.unlockedPaintSlots > 0;
+  }
+  return Boolean(spec.overlayUnlocked);
+}
 
 export function normalizeChassisCode(raw?: string | null): ChassisCode {
   const v = (raw || "").toLowerCase();
@@ -149,7 +168,7 @@ export function normalizeWeaponCode(raw?: string | null): WeaponCode {
 
 export function normalizeColorTriplet(
   raw: unknown,
-  fallback: [string, string, string]
+  fallback: [string, string, string] = DEFAULT_FREE_BLUE_COLORS
 ): [string, string, string] {
   if (!Array.isArray(raw) || raw.length !== 3) return fallback;
   const hexRe = /^#[0-9a-fA-F]{6}$/;
@@ -188,23 +207,16 @@ export function getFacingAngle(facing: string | null | undefined): number {
   }
 }
 
-const textureCache = new Map<ChassisCode, Texture>();
-const inflightCache = new Map<ChassisCode, Promise<Texture>>();
+const textureCache = new Map<string, Texture>();
+const inflightCache = new Map<string, Promise<Texture>>();
 
-/**
- * Loads and caches the normalized hull texture once using smooth (linear)
- * scaling so downscaled 24-40px board tiles avoid nearest-neighbor shimmer.
- */
-export async function loadChassisTexture(
-  chassis: ChassisCode
-): Promise<Texture> {
-  const cached = textureCache.get(chassis);
+async function loadTextureByUrl(cacheKey: string, url: string): Promise<Texture> {
+  const cached = textureCache.get(cacheKey);
   if (cached) return cached;
 
-  const inflight = inflightCache.get(chassis);
+  const inflight = inflightCache.get(cacheKey);
   if (inflight) return inflight;
 
-  const url = CHASSIS_ASSET_MANIFEST[chassis];
   const promise = (async () => {
     const tex = (await Assets.load<Texture>({
       src: url,
@@ -213,13 +225,25 @@ export async function loadChassisTexture(
         autoGenerateMipmaps: true,
       },
     })) as Texture;
-    textureCache.set(chassis, tex);
-    inflightCache.delete(chassis);
+    textureCache.set(cacheKey, tex);
+    inflightCache.delete(cacheKey);
     return tex;
   })();
 
-  inflightCache.set(chassis, promise);
+  inflightCache.set(cacheKey, promise);
   return promise;
+}
+
+export async function loadChassisTexture(chassis: ChassisCode): Promise<Texture> {
+  return loadTextureByUrl(`hull:${chassis}`, CHASSIS_ASSET_MANIFEST[chassis]);
+}
+
+export async function loadChassisMaskTexture(
+  chassis: ChassisCode
+): Promise<Texture | null> {
+  const maskUrl = CHASSIS_OVERLAY_CALIBRATION[chassis].maskAsset;
+  if (!maskUrl) return null;
+  return loadTextureByUrl(`mask:${chassis}`, maskUrl);
 }
 
 export async function preloadAllChassisTextures(): Promise<void> {
@@ -227,5 +251,6 @@ export async function preloadAllChassisTextures(): Promise<void> {
     loadChassisTexture("interceptor"),
     loadChassisTexture("bruiser"),
     loadChassisTexture("scout"),
+    loadChassisMaskTexture("interceptor"),
   ]);
 }

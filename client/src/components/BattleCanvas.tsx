@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics, Sprite, Text, TextStyle } from "pixi.js";
 import {
   CHASSIS_OVERLAY_CALIBRATION,
-  DEFAULT_HOOD_COLORS,
-  DEFAULT_ROOF_COLORS,
+  DEFAULT_FREE_BLUE_COLORS,
   getFacingAngle,
+  isOverlayActive,
+  loadChassisMaskTexture,
   loadChassisTexture,
   normalizeChassisCode,
   normalizeColorTriplet,
@@ -20,6 +21,8 @@ export interface ArenaPlayerView {
   weaponCode?: string;
   weaponSlot2?: string;
   maxWeaponRange?: number;
+  overlayUnlocked?: boolean;
+  unlockedPaintSlots?: number;
   roofColors?: [string, string, string];
   hoodColors?: [string, string, string];
   bonusFrontArmor?: number;
@@ -166,7 +169,7 @@ export function BattleCanvas({
     let active = true;
     void preloadAllChassisTextures()
       .catch(() => {
-        // Fallback to procedural hull if any texture fails
+        // Fallback if any texture fails
       })
       .finally(() => {
         if (active) setTexturesReady(true);
@@ -371,25 +374,28 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: player aura + cached PNG hull + conditional armor skirts + calibrated 3-zone overlays
+    // 4. Vehicles: player aura + cached PNG hull + gated data-driven 3-zone overlays + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
       const cx = p.x * tileSize + tileSize / 2;
       const cy = p.y * tileSize + tileSize / 2;
       const chassis = normalizeChassisCode(p.loadoutCode);
-      const cal = CHASSIS_OVERLAY_CALIBRATION[chassis].board;
-      const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
-      const fallbackColor = parseHexColor(fallbackHex, 0x3fb950);
+      const cal = CHASSIS_OVERLAY_CALIBRATION[chassis];
+      const bCal = cal.board;
+      const overlayEnabled = isOverlayActive(p);
 
-      const roofColors = normalizeColorTriplet(p.roofColors, DEFAULT_ROOF_COLORS);
-      const hoodColors = normalizeColorTriplet(p.hoodColors, DEFAULT_HOOD_COLORS);
-      const r1 = parseHexColor(roofColors[0], fallbackColor);
-      const r2 = parseHexColor(roofColors[1], 0x2ea043);
-      const r3 = parseHexColor(roofColors[2], 0x1b3f36);
-      const h1 = parseHexColor(hoodColors[0], r1);
-      const h2 = parseHexColor(hoodColors[1], 0x58a6ff);
-      const h3 = parseHexColor(hoodColors[2], 0x11161d);
+      const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
+      const fallbackColor = parseHexColor(fallbackHex, 0x3b82f6);
+
+      const roofColors = normalizeColorTriplet(p.roofColors, DEFAULT_FREE_BLUE_COLORS);
+      const hoodColors = normalizeColorTriplet(p.hoodColors, DEFAULT_FREE_BLUE_COLORS);
+      const r1 = parseHexColor(roofColors[0], 0x3b82f6);
+      const r2 = parseHexColor(roofColors[1], 0x2563eb);
+      const r3 = parseHexColor(roofColors[2], 0x1d4ed8);
+      const h1 = parseHexColor(hoodColors[0], 0x3b82f6);
+      const h2 = parseHexColor(hoodColors[1], 0x2563eb);
+      const h3 = parseHexColor(hoodColors[2], 0x1d4ed8);
 
       const s = tileSize / 40;
       const bonusFront = Math.max(0, p.bonusFrontArmor ?? 0);
@@ -434,48 +440,67 @@ export function BattleCanvas({
       }
       carContainer.addChild(armorG);
 
+      const spriteSize = tileSize * bCal.spriteScale;
       void loadChassisTexture(chassis).then((tex) => {
         if (!appRef.current || !readyRef.current || carContainer.destroyed) return;
         const hullSprite = new Sprite(tex);
         hullSprite.anchor.set(0.5);
-        const spriteSize = tileSize * 0.94;
         hullSprite.width = spriteSize;
         hullSprite.height = spriteSize;
         carContainer.addChildAt(hullSprite, 1);
       });
 
-      const overlayG = new Graphics();
-      const hoodStartX = halfLen * cal.hoodStartRatio;
-      const hoodW = halfLen * cal.hoodWidthRatio;
-      const hoodH = halfWid * cal.hoodHeightRatio;
-      overlayG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
-      overlayG.fill({ color: h1, alpha: 0.56 });
-      overlayG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h2, alpha: 0.56 });
-      overlayG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
-      overlayG.fill({ color: h3, alpha: 0.56 });
+      const overlayGroup = new Container();
+      const hoodStartX = halfLen * bCal.hoodStartRatio;
+      const hoodW = halfLen * bCal.hoodWidthRatio;
+      const hoodH = halfWid * bCal.hoodHeightRatio;
+      const roofX = halfLen * bCal.roofStartRatio;
+      const roofW = halfLen * bCal.roofWidthRatio;
+      const roofH = halfWid * bCal.roofHeightRatio;
 
-      const roofX = halfLen * cal.roofStartRatio;
-      const roofW = halfLen * cal.roofWidthRatio;
-      const roofH = halfWid * cal.roofHeightRatio;
-      overlayG.rect(roofX, -roofH / 2, roofW, roofH / 3);
-      overlayG.fill({ color: r1, alpha: 0.48 });
-      overlayG.rect(roofX, -roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r2, alpha: 0.48 });
-      overlayG.rect(roofX, roofH / 6, roofW, roofH / 3);
-      overlayG.fill({ color: r3, alpha: 0.48 });
+      if (overlayEnabled) {
+        const zonesG = new Graphics();
+        zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
+        zonesG.fill({ color: h1, alpha: 0.52 });
+        zonesG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
+        zonesG.fill({ color: h2, alpha: 0.52 });
+        zonesG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
+        zonesG.fill({ color: h3, alpha: 0.52 });
 
+        zonesG.rect(roofX, -roofH / 2, roofW, roofH / 3);
+        zonesG.fill({ color: r1, alpha: 0.46 });
+        zonesG.rect(roofX, -roofH / 6, roofW, roofH / 3);
+        zonesG.fill({ color: r2, alpha: 0.46 });
+        zonesG.rect(roofX, roofH / 6, roofW, roofH / 3);
+        zonesG.fill({ color: r3, alpha: 0.46 });
+        overlayGroup.addChild(zonesG);
+
+        if (cal.maskAsset) {
+          void loadChassisMaskTexture(chassis).then((maskTex) => {
+            if (!appRef.current || !readyRef.current || carContainer.destroyed || !maskTex) return;
+            const maskSprite = new Sprite(maskTex);
+            maskSprite.anchor.set(0.5);
+            maskSprite.width = spriteSize;
+            maskSprite.height = spriteSize;
+            overlayGroup.addChild(maskSprite);
+            overlayGroup.mask = maskSprite;
+          });
+        }
+      }
+
+      const weaponG = new Graphics();
       const w1 = p.weaponCode || "mg";
       const w2 = p.weaponSlot2 || "";
-      const wx = halfLen * cal.weaponXRatio;
+      const wx = halfLen * bCal.weaponXRatio;
       if (w2) {
-        const wy = halfWid * cal.weaponDualYRatio;
-        drawWeaponMount(overlayG, w1, wx, -wy, s * 0.72);
-        drawWeaponMount(overlayG, w2, wx, wy, s * 0.72);
+        const wy = halfWid * bCal.weaponDualYRatio;
+        drawWeaponMount(weaponG, w1, wx, -wy, s * 0.72);
+        drawWeaponMount(weaponG, w2, wx, wy, s * 0.72);
       } else {
-        drawWeaponMount(overlayG, w1, wx, 0, s * 0.8);
+        drawWeaponMount(weaponG, w1, wx, 0, s * 0.8);
       }
-      carContainer.addChild(overlayG);
+
+      carContainer.addChild(overlayGroup, weaponG);
 
       if (inspectRef.current) {
         carContainer.eventMode = "static";

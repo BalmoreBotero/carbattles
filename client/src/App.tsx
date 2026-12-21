@@ -23,6 +23,11 @@ const API_BASE_URL = SERVER_URL.replace(/^ws:/i, "http:")
   .replace(/^wss:/i, "https:")
   .replace(/\/+$/, "");
 const MAX_DRIVER_NAME_LENGTH = 16;
+const DEFAULT_BLUE_TRIPLE: [string, string, string] = [
+  "#3b82f6",
+  "#2563eb",
+  "#1d4ed8",
+];
 const WEAPON_SHORT_NAMES: Record<string, string> = {
   mg: "MG",
   autocannon: "AC",
@@ -56,6 +61,8 @@ interface GarageVehicleView {
   maxWeaponRange: number;
   weaponSlot2: string | null;
   weaponSlot2Label: string | null;
+  overlayUnlocked?: boolean;
+  unlockedPaintSlots?: number;
   roofColors?: [string, string, string];
   hoodColors?: [string, string, string];
   bonusFrontArmor?: number;
@@ -910,6 +917,8 @@ export function App() {
           if (sid === st.winnerSessionId && p.username) {
             foundWinnerName = p.username;
           }
+          const unlockedSlots =
+            typeof p.unlockedPaintSlots === "number" ? p.unlockedPaintSlots : 0;
           pList.push({
             sessionId: sid,
             username: p.username,
@@ -917,15 +926,17 @@ export function App() {
             weaponCode: p.weaponCode || "mg",
             weaponSlot2: p.weaponSlot2 || "",
             maxWeaponRange: p.maxWeaponRange ?? 3,
+            overlayUnlocked: Boolean(p.overlayUnlocked) || unlockedSlots > 0,
+            unlockedPaintSlots: unlockedSlots,
             roofColors: [
-              p.roofColor1 || "#3fb950",
-              p.roofColor2 || "#2ea043",
-              p.roofColor3 || "#1b3f36",
+              p.roofColor1 || DEFAULT_BLUE_TRIPLE[0],
+              p.roofColor2 || DEFAULT_BLUE_TRIPLE[1],
+              p.roofColor3 || DEFAULT_BLUE_TRIPLE[2],
             ],
             hoodColors: [
-              p.hoodColor1 || "#3fb950",
-              p.hoodColor2 || "#58a6ff",
-              p.hoodColor3 || "#11161d",
+              p.hoodColor1 || DEFAULT_BLUE_TRIPLE[0],
+              p.hoodColor2 || DEFAULT_BLUE_TRIPLE[1],
+              p.hoodColor3 || DEFAULT_BLUE_TRIPLE[2],
             ],
             bonusFrontArmor: p.bonusFrontArmor ?? 0,
             bonusBackArmor: p.bonusBackArmor ?? 0,
@@ -1624,8 +1635,12 @@ export function App() {
               spec={{
                 chassisCode: garageVehicle?.chassisCode || "interceptor",
                 facing: "E",
-                roofColors: garageVehicle?.roofColors,
-                hoodColors: garageVehicle?.hoodColors,
+                overlayUnlocked:
+                  Boolean(garageVehicle?.overlayUnlocked) ||
+                  (garageVehicle?.unlockedPaintSlots ?? 0) > 0,
+                unlockedPaintSlots: garageVehicle?.unlockedPaintSlots ?? 0,
+                roofColors: garageVehicle?.roofColors ?? DEFAULT_BLUE_TRIPLE,
+                hoodColors: garageVehicle?.hoodColors ?? DEFAULT_BLUE_TRIPLE,
                 weaponCode: garageVehicle?.weaponCode || "mg",
                 weaponSlot2: garageVehicle?.weaponSlot2 || "",
                 bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
