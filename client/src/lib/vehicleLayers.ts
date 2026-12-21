@@ -25,6 +25,19 @@ export interface VehicleVisualSpec {
   bonusRightArmor?: number | null;
 }
 
+export interface ResolvedVehicleColors {
+  customUnlocked: boolean;
+  unlockedSlots: number;
+  hoodHex: [string, string, string];
+  roofHex: [string, string, string];
+  hoodNum: [number, number, number];
+  roofNum: [number, number, number];
+  previewAlpha: number;
+  boardAlpha: number;
+  stockBlueHex: string;
+  stockBlueNum: number;
+}
+
 export interface ChassisOverlayCalibration {
   /** Neutral white-only alpha mask (never color-baked) */
   maskAsset?: string;
@@ -186,6 +199,60 @@ export function parseHexColor(hex: string | undefined, fallback: number): number
   const cleaned = hex.trim().replace(/^#/, "");
   if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return fallback;
   return Number.parseInt(cleaned, 16);
+}
+
+/**
+ * Single source of truth for both VehiclePreview and BattleCanvas:
+ * - Always resolves 3 hood + 3 roof colors (defaulting to stock blue).
+ * - Unlocked slots render purchased colors; locked or empty/null slots fall
+ *   back to DEFAULT_FREE_BLUE_COLORS so the free blue pack is never lost.
+ * - Exposes shared previewAlpha and boardAlpha so renderers do not branch.
+ */
+export function resolveVehicleColorZones(
+  spec: VehicleVisualSpec
+): ResolvedVehicleColors {
+  const rawSlots =
+    typeof spec.unlockedPaintSlots === "number"
+      ? Math.max(0, Math.min(6, Math.floor(spec.unlockedPaintSlots)))
+      : spec.overlayUnlocked
+        ? 6
+        : 0;
+
+  const customUnlocked = rawSlots > 0;
+  const hoodSource = normalizeColorTriplet(spec.hoodColors, DEFAULT_FREE_BLUE_COLORS);
+  const roofSource = normalizeColorTriplet(spec.roofColors, DEFAULT_FREE_BLUE_COLORS);
+
+  const hoodHex: [string, string, string] = [
+    rawSlots >= 1 ? hoodSource[0] : DEFAULT_FREE_BLUE_COLORS[0],
+    rawSlots >= 2 ? hoodSource[1] : DEFAULT_FREE_BLUE_COLORS[1],
+    rawSlots >= 3 ? hoodSource[2] : DEFAULT_FREE_BLUE_COLORS[2],
+  ];
+  const roofHex: [string, string, string] = [
+    rawSlots >= 4 ? roofSource[0] : DEFAULT_FREE_BLUE_COLORS[0],
+    rawSlots >= 5 ? roofSource[1] : DEFAULT_FREE_BLUE_COLORS[1],
+    rawSlots >= 6 ? roofSource[2] : DEFAULT_FREE_BLUE_COLORS[2],
+  ];
+
+  return {
+    customUnlocked,
+    unlockedSlots: rawSlots,
+    hoodHex,
+    roofHex,
+    hoodNum: [
+      parseHexColor(hoodHex[0], STOCK_BLUE_TINT_NUM),
+      parseHexColor(hoodHex[1], STOCK_BLUE_TINT_NUM),
+      parseHexColor(hoodHex[2], STOCK_BLUE_TINT_NUM),
+    ],
+    roofNum: [
+      parseHexColor(roofHex[0], STOCK_BLUE_TINT_NUM),
+      parseHexColor(roofHex[1], STOCK_BLUE_TINT_NUM),
+      parseHexColor(roofHex[2], STOCK_BLUE_TINT_NUM),
+    ],
+    previewAlpha: customUnlocked ? 0.62 : 0.44,
+    boardAlpha: customUnlocked ? 0.56 : 0.36,
+    stockBlueHex: STOCK_BLUE_TINT_HEX,
+    stockBlueNum: STOCK_BLUE_TINT_NUM,
+  };
 }
 
 /**

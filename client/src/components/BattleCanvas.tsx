@@ -2,16 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics, Sprite, Text, TextStyle } from "pixi.js";
 import {
   CHASSIS_OVERLAY_CALIBRATION,
-  DEFAULT_FREE_BLUE_COLORS,
-  STOCK_BLUE_TINT_NUM,
   getFacingAngle,
-  isOverlayActive,
   loadChassisMaskTexture,
   loadChassisTexture,
   normalizeChassisCode,
-  normalizeColorTriplet,
   parseHexColor,
   preloadAllChassisTextures,
+  resolveVehicleColorZones,
 } from "../lib/vehicleLayers";
 
 export interface ArenaPlayerView {
@@ -375,7 +372,7 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: player aura + cached PNG hull + stock blue base / gated 6-zone overlays + weapons
+    // 4. Vehicles: player aura + cached PNG hull + unified 6-zone overlays + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -384,19 +381,15 @@ export function BattleCanvas({
       const chassis = normalizeChassisCode(p.loadoutCode);
       const cal = CHASSIS_OVERLAY_CALIBRATION[chassis];
       const bCal = cal.board;
-      const overlayEnabled = isOverlayActive(p);
+      const colors = resolveVehicleColorZones({
+        overlayUnlocked: p.overlayUnlocked,
+        unlockedPaintSlots: p.unlockedPaintSlots,
+        roofColors: p.roofColors,
+        hoodColors: p.hoodColors,
+      });
 
       const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
-      const fallbackColor = parseHexColor(fallbackHex, STOCK_BLUE_TINT_NUM);
-
-      const roofColors = normalizeColorTriplet(p.roofColors, DEFAULT_FREE_BLUE_COLORS);
-      const hoodColors = normalizeColorTriplet(p.hoodColors, DEFAULT_FREE_BLUE_COLORS);
-      const r1 = parseHexColor(roofColors[0], 0x3b82f6);
-      const r2 = parseHexColor(roofColors[1], 0x2563eb);
-      const r3 = parseHexColor(roofColors[2], 0x1d4ed8);
-      const h1 = parseHexColor(hoodColors[0], 0x3b82f6);
-      const h2 = parseHexColor(hoodColors[1], 0x2563eb);
-      const h3 = parseHexColor(hoodColors[2], 0x1d4ed8);
+      const fallbackColor = parseHexColor(fallbackHex, colors.stockBlueNum);
 
       const s = tileSize / 40;
       const bonusFront = Math.max(0, p.bonusFrontArmor ?? 0);
@@ -460,26 +453,19 @@ export function BattleCanvas({
       const roofH = halfWid * bCal.roofHeightRatio;
 
       const zonesG = new Graphics();
-      if (!overlayEnabled) {
-        zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH);
-        zonesG.fill({ color: STOCK_BLUE_TINT_NUM, alpha: 0.32 });
-        zonesG.rect(roofX, -roofH / 2, roofW, roofH);
-        zonesG.fill({ color: STOCK_BLUE_TINT_NUM, alpha: 0.32 });
-      } else {
-        zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
-        zonesG.fill({ color: h1, alpha: 0.56 });
-        zonesG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
-        zonesG.fill({ color: h2, alpha: 0.56 });
-        zonesG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
-        zonesG.fill({ color: h3, alpha: 0.56 });
+      zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
+      zonesG.fill({ color: colors.hoodNum[0], alpha: colors.boardAlpha });
+      zonesG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
+      zonesG.fill({ color: colors.hoodNum[1], alpha: colors.boardAlpha });
+      zonesG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
+      zonesG.fill({ color: colors.hoodNum[2], alpha: colors.boardAlpha });
 
-        zonesG.rect(roofX, -roofH / 2, roofW, roofH / 3);
-        zonesG.fill({ color: r1, alpha: 0.5 });
-        zonesG.rect(roofX, -roofH / 6, roofW, roofH / 3);
-        zonesG.fill({ color: r2, alpha: 0.5 });
-        zonesG.rect(roofX, roofH / 6, roofW, roofH / 3);
-        zonesG.fill({ color: r3, alpha: 0.5 });
-      }
+      zonesG.rect(roofX, -roofH / 2, roofW, roofH / 3);
+      zonesG.fill({ color: colors.roofNum[0], alpha: colors.boardAlpha });
+      zonesG.rect(roofX, -roofH / 6, roofW, roofH / 3);
+      zonesG.fill({ color: colors.roofNum[1], alpha: colors.boardAlpha });
+      zonesG.rect(roofX, roofH / 6, roofW, roofH / 3);
+      zonesG.fill({ color: colors.roofNum[2], alpha: colors.boardAlpha });
       overlayGroup.addChild(zonesG);
 
       if (cal.maskAsset) {

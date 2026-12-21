@@ -2,12 +2,10 @@ import { useId } from "react";
 import {
   CHASSIS_ASSET_MANIFEST,
   CHASSIS_OVERLAY_CALIBRATION,
-  DEFAULT_FREE_BLUE_COLORS,
   getFacingAngle,
-  isOverlayActive,
   normalizeChassisCode,
-  normalizeColorTriplet,
   normalizeWeaponCode,
+  resolveVehicleColorZones,
   type VehicleVisualSpec,
 } from "../lib/vehicleLayers";
 
@@ -72,9 +70,8 @@ function WeaponSvg({
 }
 
 /**
- * Shared Garage/HUD preview using data-driven 3-zone hood/roof colors gated
- * by `overlayUnlocked` / `unlockedPaintSlots`, clipped by a white-only alpha
- * mask when available (zero PNG color baked into runtime).
+ * Shared Garage/HUD preview using `resolveVehicleColorZones` so purchased
+ * colors update identically in Garage, inspect modals, and BattleCanvas.
  */
 export function VehiclePreview({
   spec,
@@ -82,16 +79,14 @@ export function VehiclePreview({
   accentHex = "#3b82f6",
   label,
 }: VehiclePreviewProps) {
-  const maskId = useId().replace(/:/g, "");
+  const clipId = useId().replace(/:/g, "");
   const chassis = normalizeChassisCode(spec.chassisCode);
   const cal = CHASSIS_OVERLAY_CALIBRATION[chassis];
   const pCal = cal.preview;
-  const overlayEnabled = isOverlayActive(spec);
+  const colors = resolveVehicleColorZones(spec);
 
   const w1 = normalizeWeaponCode(spec.weaponCode);
   const w2 = spec.weaponSlot2 ? normalizeWeaponCode(spec.weaponSlot2) : null;
-  const roofColors = normalizeColorTriplet(spec.roofColors, DEFAULT_FREE_BLUE_COLORS);
-  const hoodColors = normalizeColorTriplet(spec.hoodColors, DEFAULT_FREE_BLUE_COLORS);
   const deg = (getFacingAngle(spec.facing) * 180) / Math.PI;
 
   const bonusFront = Math.max(0, spec.bonusFrontArmor ?? 0);
@@ -106,9 +101,6 @@ export function VehiclePreview({
 
   const hoodBandH = pCal.hood.height / 3;
   const roofBandH = pCal.roof.height / 3;
-
-  const hullInset = (100 - pCal.hullScalePct) * 0.64;
-  const hullSpan = 128 - hullInset * 2;
 
   return (
     <div
@@ -161,20 +153,26 @@ export function VehiclePreview({
           }}
           aria-hidden="true"
         >
-          {overlayEnabled && cal.maskAsset && (
-            <defs>
-              <mask id={maskId} maskUnits="userSpaceOnUse">
-                <image
-                  href={cal.maskAsset}
-                  x={hullInset}
-                  y={hullInset}
-                  width={hullSpan}
-                  height={hullSpan}
-                  preserveAspectRatio="xMidYMid meet"
-                />
-              </mask>
-            </defs>
-          )}
+          <defs>
+            <clipPath id={`${clipId}-hood`}>
+              <rect
+                x={pCal.hood.x}
+                y={pCal.hood.y}
+                width={pCal.hood.width}
+                height={pCal.hood.height}
+                rx={pCal.hood.rx}
+              />
+            </clipPath>
+            <clipPath id={`${clipId}-roof`}>
+              <rect
+                x={pCal.roof.x}
+                y={pCal.roof.y}
+                width={pCal.roof.width}
+                height={pCal.roof.height}
+                rx={pCal.roof.rx}
+              />
+            </clipPath>
+          </defs>
 
           {frontPad > 0 && (
             <rect x={22 - frontPad} y={34} width={frontPad} height={60} rx={2} fill="#d29922" opacity={0.48} />
@@ -189,19 +187,22 @@ export function VehiclePreview({
             <rect x={34} y={106} width={60} height={rightPad} rx={2} fill="#d29922" opacity={0.42} />
           )}
 
-          {overlayEnabled && (
-            <g
-              mask={cal.maskAsset ? `url(#${maskId})` : undefined}
-              opacity={0.54}
-            >
-              <rect x={pCal.hood.x} y={pCal.hood.y} width={pCal.hood.width} height={hoodBandH} rx={pCal.hood.rx} fill={hoodColors[0]} />
-              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH} width={pCal.hood.width} height={hoodBandH} rx={pCal.hood.rx} fill={hoodColors[1]} />
-              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH * 2} width={pCal.hood.width} height={hoodBandH} rx={pCal.hood.rx} fill={hoodColors[2]} />
-              <rect x={pCal.roof.x} y={pCal.roof.y} width={pCal.roof.width} height={roofBandH} rx={pCal.roof.rx} fill={roofColors[0]} />
-              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH} width={pCal.roof.width} height={roofBandH} rx={pCal.roof.rx} fill={roofColors[1]} />
-              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH * 2} width={pCal.roof.width} height={roofBandH} rx={pCal.roof.rx} fill={roofColors[2]} />
+          {/* Unified 6-zone overlay using shared previewAlpha from vehicleLayers.ts */}
+          <g
+            opacity={colors.previewAlpha}
+            style={{ mixBlendMode: "screen" }}
+          >
+            <g clipPath={`url(#${clipId}-hood)`}>
+              <rect x={pCal.hood.x} y={pCal.hood.y} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[0]} />
+              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[1]} />
+              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH * 2} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[2]} />
             </g>
-          )}
+            <g clipPath={`url(#${clipId}-roof)`}>
+              <rect x={pCal.roof.x} y={pCal.roof.y} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[0]} />
+              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[1]} />
+              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH * 2} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[2]} />
+            </g>
+          </g>
 
           {w2 ? (
             <>
