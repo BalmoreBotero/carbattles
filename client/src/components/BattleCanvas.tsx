@@ -3,6 +3,7 @@ import { Application, Container, Graphics, Sprite, Text, TextStyle } from "pixi.
 import {
   CHASSIS_OVERLAY_CALIBRATION,
   DEFAULT_FREE_BLUE_COLORS,
+  STOCK_BLUE_TINT_NUM,
   getFacingAngle,
   isOverlayActive,
   loadChassisMaskTexture,
@@ -374,7 +375,7 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: player aura + cached PNG hull + gated data-driven 3-zone overlays + weapons
+    // 4. Vehicles: player aura + cached PNG hull + stock blue base / gated 6-zone overlays + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -386,7 +387,7 @@ export function BattleCanvas({
       const overlayEnabled = isOverlayActive(p);
 
       const fallbackHex = p.color || VEHICLE_PALETTE[idx % VEHICLE_PALETTE.length];
-      const fallbackColor = parseHexColor(fallbackHex, 0x3b82f6);
+      const fallbackColor = parseHexColor(fallbackHex, STOCK_BLUE_TINT_NUM);
 
       const roofColors = normalizeColorTriplet(p.roofColors, DEFAULT_FREE_BLUE_COLORS);
       const hoodColors = normalizeColorTriplet(p.hoodColors, DEFAULT_FREE_BLUE_COLORS);
@@ -458,34 +459,39 @@ export function BattleCanvas({
       const roofW = halfLen * bCal.roofWidthRatio;
       const roofH = halfWid * bCal.roofHeightRatio;
 
-      if (overlayEnabled) {
-        const zonesG = new Graphics();
+      const zonesG = new Graphics();
+      if (!overlayEnabled) {
+        zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH);
+        zonesG.fill({ color: STOCK_BLUE_TINT_NUM, alpha: 0.32 });
+        zonesG.rect(roofX, -roofH / 2, roofW, roofH);
+        zonesG.fill({ color: STOCK_BLUE_TINT_NUM, alpha: 0.32 });
+      } else {
         zonesG.rect(hoodStartX, -hoodH / 2, hoodW, hoodH / 3);
-        zonesG.fill({ color: h1, alpha: 0.52 });
+        zonesG.fill({ color: h1, alpha: 0.56 });
         zonesG.rect(hoodStartX, -hoodH / 6, hoodW, hoodH / 3);
-        zonesG.fill({ color: h2, alpha: 0.52 });
+        zonesG.fill({ color: h2, alpha: 0.56 });
         zonesG.rect(hoodStartX, hoodH / 6, hoodW, hoodH / 3);
-        zonesG.fill({ color: h3, alpha: 0.52 });
+        zonesG.fill({ color: h3, alpha: 0.56 });
 
         zonesG.rect(roofX, -roofH / 2, roofW, roofH / 3);
-        zonesG.fill({ color: r1, alpha: 0.46 });
+        zonesG.fill({ color: r1, alpha: 0.5 });
         zonesG.rect(roofX, -roofH / 6, roofW, roofH / 3);
-        zonesG.fill({ color: r2, alpha: 0.46 });
+        zonesG.fill({ color: r2, alpha: 0.5 });
         zonesG.rect(roofX, roofH / 6, roofW, roofH / 3);
-        zonesG.fill({ color: r3, alpha: 0.46 });
-        overlayGroup.addChild(zonesG);
+        zonesG.fill({ color: r3, alpha: 0.5 });
+      }
+      overlayGroup.addChild(zonesG);
 
-        if (cal.maskAsset) {
-          void loadChassisMaskTexture(chassis).then((maskTex) => {
-            if (!appRef.current || !readyRef.current || carContainer.destroyed || !maskTex) return;
-            const maskSprite = new Sprite(maskTex);
-            maskSprite.anchor.set(0.5);
-            maskSprite.width = spriteSize;
-            maskSprite.height = spriteSize;
-            overlayGroup.addChild(maskSprite);
-            overlayGroup.mask = maskSprite;
-          });
-        }
+      if (cal.maskAsset) {
+        void loadChassisMaskTexture(chassis).then((maskTex) => {
+          if (!appRef.current || !readyRef.current || carContainer.destroyed || !maskTex) return;
+          const maskSprite = new Sprite(maskTex);
+          maskSprite.anchor.set(0.5);
+          maskSprite.width = spriteSize;
+          maskSprite.height = spriteSize;
+          overlayGroup.addChild(maskSprite);
+          overlayGroup.mask = maskSprite;
+        });
       }
 
       const weaponG = new Graphics();

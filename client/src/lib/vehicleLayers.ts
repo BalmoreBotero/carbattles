@@ -11,9 +11,9 @@ export type FacingCode = "N" | "E" | "S" | "W";
 export interface VehicleVisualSpec {
   chassisCode?: string | null;
   facing?: FacingCode | string | null;
-  /** Garage store paint-slot gate: false keeps stock/unpainted look */
+  /** Garage store paint-slot gate: false keeps basic stock blue; true enables custom 3-zone paint */
   overlayUnlocked?: boolean | null;
-  /** Optional explicit paint-slot count (0 = locked, 1..6 = unlocked zones) */
+  /** Optional explicit paint-slot count (0 = stock blue, 1..6 = custom zones unlocked) */
   unlockedPaintSlots?: number | null;
   roofColors?: [string, string, string] | null;
   hoodColors?: [string, string, string] | null;
@@ -57,6 +57,9 @@ export const DEFAULT_FREE_BLUE_COLORS: [string, string, string] = [
   "#2563eb",
   "#1d4ed8",
 ];
+
+export const STOCK_BLUE_TINT_HEX = "#3b82f6";
+export const STOCK_BLUE_TINT_NUM = 0x3b82f6;
 
 export const DEFAULT_ROOF_COLORS: [string, string, string] = [
   ...DEFAULT_FREE_BLUE_COLORS,
