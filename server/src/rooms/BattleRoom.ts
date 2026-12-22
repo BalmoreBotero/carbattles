@@ -2,6 +2,11 @@ import { Room, Client, ServerError } from "colyseus";
 import { BattleState, CarPlayer, GridObstacle, HazardTile } from "./BattleState";
 import { supabaseAdmin } from "../lib/supabaseAdmin";
 import {
+  DEFAULT_BLUE_TRIPLE,
+  normalizeColorTriplet,
+  resolvePaintEntitlements,
+} from "../lib/vehiclePaint";
+import {
   appendMatchLog,
   removeMatch,
   updateMatchSnapshot,
@@ -37,6 +42,11 @@ interface VerifiedVehicleLoadout {
   vehicleId: string;
   chassisCode: string;
   weaponCode: string;
+  weaponSlot2: string;
+  overlayUnlocked: boolean;
+  unlockedPaintSlots: number;
+  roofColors: [string, string, string];
+  hoodColors: [string, string, string];
   bonusFrontArmor: number;
   bonusBackArmor: number;
   bonusRightArmor: number;
@@ -205,7 +215,10 @@ export class BattleRoom extends Room {
         throw new ServerError(409, "That Driver Name is already taken. Please choose another.");
       }
       if (saveError.code === "P0001" || /every 24 hours/i.test(saveError.message || "")) {
-        throw new ServerError(429, saveError.message || "Driver Name can only be changed once every 24 hours.");
+        throw new ServerError(
+          429,
+          saveError.message || "Driver Name can only be changed once every 24 hours."
+        );
       }
       throw new ServerError(400, saveError.message || "Could not verify Driver Name.");
     }
@@ -225,7 +238,7 @@ export class BattleRoom extends Room {
       ? await supabaseAdmin
           .from("vehicles")
           .select(
-            "id, chassis_code, weapon_slot, bonus_front_armor, bonus_back_armor, bonus_right_armor, bonus_left_armor"
+            "id, chassis_code, weapon_slot, weapon_slot_2, overlay_unlocked, unlocked_paint_slots, roof_colors, hood_colors, bonus_front_armor, bonus_back_armor, bonus_right_armor, bonus_left_armor"
           )
           .eq("id", vehicleId)
           .eq("owner_id", data.user.id)
@@ -240,6 +253,12 @@ export class BattleRoom extends Room {
       typeof vehicleRow?.weapon_slot === "string" && WEAPON_PROFILES[vehicleRow.weapon_slot]
         ? vehicleRow.weapon_slot
         : loadout.defaultWeapon;
+    const weaponSlot2 =
+      typeof vehicleRow?.weapon_slot_2 === "string" && WEAPON_PROFILES[vehicleRow.weapon_slot_2]
+        ? vehicleRow.weapon_slot_2
+        : "";
+    const paint = resolvePaintEntitlements(vehicleRow);
+
     return {
       playerId: data.user.id,
       username: typeof savedProfile?.username === "string" ? savedProfile.username : requestedName,
@@ -248,6 +267,11 @@ export class BattleRoom extends Room {
         vehicleId: vehicleRow?.id || String(vehicleId || ""),
         chassisCode: loadout.code,
         weaponCode,
+        weaponSlot2,
+        overlayUnlocked: paint.overlayUnlocked,
+        unlockedPaintSlots: paint.unlockedPaintSlots,
+        roofColors: paint.roofColors,
+        hoodColors: paint.hoodColors,
         bonusFrontArmor: Math.max(0, Number(vehicleRow?.bonus_front_armor ?? 0)),
         bonusBackArmor: Math.max(0, Number(vehicleRow?.bonus_back_armor ?? 0)),
         bonusRightArmor: Math.max(0, Number(vehicleRow?.bonus_right_armor ?? 0)),
@@ -593,17 +617,37 @@ export class BattleRoom extends Room {
         ? vSpec.weaponCode
         : loadout.defaultWeapon;
     const weaponProfile = WEAPON_PROFILES[chosenWeapon] || WEAPON_PROFILES.mg;
-    const startFrontArmor = loadout.frontArmor + (vSpec?.bonusFrontArmor ?? 0);
-    const startBackArmor = loadout.backArmor + (vSpec?.bonusBackArmor ?? 0);
-    const startRightArmor = loadout.rightArmor + (vSpec?.bonusRightArmor ?? 0);
-    const startLeftArmor = loadout.leftArmor + (vSpec?.bonusLeftArmor ?? 0);
+    const roofColors = normalizeColorTriplet(vSpec?.roofColors, DEFAULT_BLUE_TRIPLE);
+    const hoodColors = normalizeColorTriplet(vSpec?.hoodColors, DEFAULT_BLUE_TRIPLE);
+    const bonusFront = vSpec?.bonusFrontArmor ?? 0;
+    const bonusBack = vSpec?.bonusBackArmor ?? 0;
+    const bonusRight = vSpec?.bonusRightArmor ?? 0;
+    const bonusLeft = vSpec?.bonusLeftArmor ?? 0;
+    const startFrontArmor = loadout.frontArmor + bonusFront;
+    const startBackArmor = loadout.backArmor + bonusBack;
+    const startRightArmor = loadout.rightArmor + bonusRight;
+    const startLeftArmor = loadout.leftArmor + bonusLeft;
+
     const car = new CarPlayer();
     car.sessionId = client.sessionId;
     car.playerId = verified?.playerId || client.sessionId;
     car.username = verified?.username || `Driver ${seatIndex + 1}`;
     car.loadoutCode = loadout.code;
     car.weaponCode = chosenWeapon;
+    car.weaponSlot2 = vSpec?.weaponSlot2 || "";
     car.maxWeaponRange = weaponProfile.maxRange;
+    car.overlayUnlocked = Boolean(vSpec?.overlayUnlocked) || (vSpec?.unlockedPaintSlots ?? 0) > 0;
+    car.unlockedPaintSlots = Math.max(0, Math.min(6, Number(vSpec?.unlockedPaintSlots ?? 0)));
+    car.roofColor1 = roofColors[0];
+    car.roofColor2 = roofColors[1];
+    car.roofColor3 = roofColors[2];
+    car.hoodColor1 = hoodColors[0];
+    car.hoodColor2 = hoodColors[1];
+    car.hoodColor3 = hoodColors[2];
+    car.bonusFrontArmor = bonusFront;
+    car.bonusBackArmor = bonusBack;
+    car.bonusRightArmor = bonusRight;
+    car.bonusLeftArmor = bonusLeft;
     car.team = seatIndex % 2 === 0 ? "A" : "B";
     car.lastTerrain = "none";
     car.facing = spawn.facing;
@@ -814,7 +858,16 @@ export class BattleRoom extends Room {
         wins: this.telemetry.get(p.sessionId)?.wins ?? 0,
         loadoutCode: p.loadoutCode || "interceptor",
         weaponCode: p.weaponCode || "mg",
+        weaponSlot2: p.weaponSlot2 || "",
         maxWeaponRange: p.maxWeaponRange ?? 3,
+        overlayUnlocked: Boolean(p.overlayUnlocked),
+        unlockedPaintSlots: Number(p.unlockedPaintSlots ?? 0),
+        roofColors: [p.roofColor1, p.roofColor2, p.roofColor3],
+        hoodColors: [p.hoodColor1, p.hoodColor2, p.hoodColor3],
+        bonusFrontArmor: p.bonusFrontArmor ?? 0,
+        bonusBackArmor: p.bonusBackArmor ?? 0,
+        bonusRightArmor: p.bonusRightArmor ?? 0,
+        bonusLeftArmor: p.bonusLeftArmor ?? 0,
         lastTerrain: p.lastTerrain || "none",
         facing: p.facing || "E",
         crashStatus: p.crashStatus || "none",
