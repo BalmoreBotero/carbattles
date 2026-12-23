@@ -117,10 +117,10 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     board: {
       spriteScale: 1.0,
       zoneSpanRatio: 0.75,
-      hoodStartRatio: -0.96,
+      hoodStartRatio: -1.1,
       hoodWidthRatio: 1.18,
       hoodHeightRatio: 1.9,
-      roofStartRatio: 0.04,
+      roofStartRatio: -0.1,
       roofWidthRatio: 1.2,
       roofHeightRatio: 1.65,
       weaponXRatio: -0.02,
