@@ -209,7 +209,7 @@ export function VehiclePreview({
               <rect x={34} y={106} width={60} height={rightPad} rx={2} fill="#d29922" opacity={0.42} />
             )}
 
-            {/* Unified 6-zone overlay masked to trimmed PNG contour */}
+            {/* Unified 6-zone overlay masked to slightly trimmed PNG contour */}
             <g
               opacity={colors.previewAlpha}
               style={{ mixBlendMode: cal.maskAsset ? "normal" : "screen" }}
