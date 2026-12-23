@@ -444,10 +444,10 @@ export function BattleCanvas({
       const overlayGroup = new Container();
       const maxZoneSpan = spriteSize * bCal.zoneSpanRatio;
       const hoodStartX = Math.max(-maxZoneSpan, halfLen * bCal.hoodStartRatio);
-      const hoodW = Math.min(maxZoneSpan * 0.96, halfLen * bCal.hoodWidthRatio);
+      const hoodW = Math.min(maxZoneSpan * 0.98, halfLen * bCal.hoodWidthRatio);
       const hoodH = halfWid * bCal.hoodHeightRatio;
       const roofX = Math.max(-maxZoneSpan * 0.15, halfLen * bCal.roofStartRatio);
-      const roofW = Math.min(maxZoneSpan * 0.98, halfLen * bCal.roofWidthRatio);
+      const roofW = Math.min(maxZoneSpan, halfLen * bCal.roofWidthRatio);
       const roofH = halfWid * bCal.roofHeightRatio;
 
       const zonesG = new Graphics();
@@ -471,8 +471,8 @@ export function BattleCanvas({
           if (!appRef.current || !readyRef.current || carContainer.destroyed || !maskTex) return;
           const maskSprite = new Sprite(maskTex);
           maskSprite.anchor.set(0.5);
-          maskSprite.width = spriteSize;
-          maskSprite.height = spriteSize;
+          maskSprite.width = spriteSize * (chassis === "interceptor" ? 1.06 : 1.0);
+          maskSprite.height = spriteSize * (chassis === "interceptor" ? 1.12 : 1.0);
           overlayGroup.addChild(maskSprite);
           overlayGroup.mask = maskSprite;
         });
