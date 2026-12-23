@@ -72,6 +72,16 @@ export const DEFAULT_FREE_BLUE_COLORS: [string, string, string] = [
   "#1d4ed8",
 ];
 
+/** Preview-only overlay presets for comparing the 3 chassis in the Garage */
+export const PREVIEW_CHASSIS_OVERLAY_COLORS: Record<
+  ChassisCode,
+  [string, string, string]
+> = {
+  interceptor: [...DEFAULT_FREE_BLUE_COLORS],
+  bruiser: ["#22c55e", "#16a34a", "#15803d"],
+  scout: ["#f97316", "#ea580c", "#c2410c"],
+};
+
 export const STOCK_BLUE_TINT_HEX = "#3b82f6";
 export const STOCK_BLUE_TINT_NUM = 0x3b82f6;
 
@@ -105,12 +115,12 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     },
     board: {
       spriteScale: 1.0,
-      hoodStartRatio: -0.96,
-      hoodWidthRatio: 0.84,
-      hoodHeightRatio: 1.2,
-      roofStartRatio: 0.08,
-      roofWidthRatio: 0.84,
-      roofHeightRatio: 1.02,
+      hoodStartRatio: -0.92,
+      hoodWidthRatio: 0.82,
+      hoodHeightRatio: 1.16,
+      roofStartRatio: 0.06,
+      roofWidthRatio: 0.82,
+      roofHeightRatio: 1.0,
       weaponXRatio: -0.02,
       weaponDualYRatio: 0.44,
     },
@@ -210,7 +220,7 @@ export function parseHexColor(hex: string | undefined, fallback: number): number
  * - Always resolves 3 hood + 3 roof colors (defaulting to stock blue).
  * - Unlocked slots render purchased colors; locked or empty/null slots fall
  *   back to DEFAULT_FREE_BLUE_COLORS so the free blue pack is never lost.
- * - Exposes shared previewAlpha and boardAlpha so renderers do not branch.
+ * - Keeps previewAlpha and boardAlpha closely matched so tint depth aligns.
  */
 export function resolveVehicleColorZones(
   spec: VehicleVisualSpec
@@ -240,6 +250,9 @@ export function resolveVehicleColorZones(
 
   void chassis;
 
+  const previewAlpha = customUnlocked ? 0.62 : 0.44;
+  const boardAlpha = customUnlocked ? 0.6 : 0.44;
+
   return {
     customUnlocked,
     unlockedSlots: rawSlots,
@@ -255,8 +268,8 @@ export function resolveVehicleColorZones(
       parseHexColor(roofHex[1], STOCK_BLUE_TINT_NUM),
       parseHexColor(roofHex[2], STOCK_BLUE_TINT_NUM),
     ],
-    previewAlpha: customUnlocked ? 0.62 : 0.44,
-    boardAlpha: customUnlocked ? 0.56 : 0.36,
+    previewAlpha,
+    boardAlpha,
     stockBlueHex: STOCK_BLUE_TINT_HEX,
     stockBlueNum: STOCK_BLUE_TINT_NUM,
   };

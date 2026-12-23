@@ -244,7 +244,7 @@ export function BattleCanvas({
             tileSize - inset * 2,
             6
           );
-          tile.fill({ color: occupantColor, alpha: 0.24 });
+          tile.fill({ color: occupantColor, alpha: 0.1 });
           tile.stroke({ color: occupantColor, width: 2, alpha: 0.85 });
         }
 
@@ -410,7 +410,7 @@ export function BattleCanvas({
 
       const armorG = new Graphics();
       armorG.ellipse(0, 0, halfLen * 1.05, halfWid * 1.15);
-      armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.32 : 0.2 });
+      armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.22 : 0.14 });
 
       const skirtColor = p.isSelf ? 0x6ea886 : p.isActive ? 0xd29922 : 0x768390;
       if (armorFrontPad > 0) {
@@ -442,11 +442,12 @@ export function BattleCanvas({
       });
 
       const overlayGroup = new Container();
-      const hoodStartX = halfLen * bCal.hoodStartRatio;
-      const hoodW = halfLen * bCal.hoodWidthRatio;
+      const maxZoneSpan = spriteSize * 0.44;
+      const hoodStartX = Math.max(-maxZoneSpan, halfLen * bCal.hoodStartRatio);
+      const hoodW = Math.min(maxZoneSpan * 0.92, halfLen * bCal.hoodWidthRatio);
       const hoodH = halfWid * bCal.hoodHeightRatio;
-      const roofX = halfLen * bCal.roofStartRatio;
-      const roofW = halfLen * bCal.roofWidthRatio;
+      const roofX = Math.max(-maxZoneSpan * 0.2, halfLen * bCal.roofStartRatio);
+      const roofW = Math.min(maxZoneSpan * 0.92, halfLen * bCal.roofWidthRatio);
       const roofH = halfWid * bCal.roofHeightRatio;
 
       const zonesG = new Graphics();

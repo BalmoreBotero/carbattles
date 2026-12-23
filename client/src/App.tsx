@@ -16,7 +16,10 @@ import {
   type PendingMatchItem,
 } from "./components/PendingMatchesBrowser";
 import { getWinBadge } from "./lib/winBadge";
-import type { ChassisCode } from "./lib/vehicleLayers";
+import {
+  PREVIEW_CHASSIS_OVERLAY_COLORS,
+  type ChassisCode,
+} from "./lib/vehicleLayers";
 
 const SERVER_URL =
   (import.meta.env.VITE_GAME_SERVER_URL as string) || "http://localhost:2567";
@@ -1286,6 +1289,8 @@ export function App() {
   const dropAmmo = selfPlayer?.dropAmmo ?? 0;
   const showPostGameButtons = phase === "finished" || disconnected;
 
+  const previewPalette = PREVIEW_CHASSIS_OVERLAY_COLORS[previewChassis];
+
   // Optional local-only arena preview (never mutates persisted server/DB state)
   const boardPlayers: ArenaPlayerView[] =
     arenaPreviewEnabled && selfPlayer
@@ -1294,10 +1299,11 @@ export function App() {
             ? {
                 ...p,
                 loadoutCode: previewChassis,
-                overlayUnlocked: false,
-                unlockedPaintSlots: 0,
-                roofColors: DEFAULT_BLUE_TRIPLE,
-                hoodColors: DEFAULT_BLUE_TRIPLE,
+                color: previewPalette[0],
+                overlayUnlocked: true,
+                unlockedPaintSlots: 6,
+                roofColors: previewPalette,
+                hoodColors: previewPalette,
               }
             : p
         )
@@ -1650,7 +1656,6 @@ export function App() {
             )}
           </div>
 
-          {/* UI-only 3-hull preview switcher (isolated from garageVehicle / preferred_vehicle_id) */}
           <div
             style={{
               backgroundColor: "#0d1117",
@@ -1673,6 +1678,11 @@ export function App() {
                 Board preview
               </label>
             </div>
+            {arenaPreviewEnabled && (
+              <div style={{ fontSize: 10, color: "#79c0ff" }}>
+                Board preview active (applies to in-match canvas; does not mutate saved vehicle).
+              </div>
+            )}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
               {(["interceptor", "bruiser", "scout"] as const).map((code) => (
                 <button
@@ -1701,12 +1711,10 @@ export function App() {
                 spec={{
                   chassisCode: previewChassis,
                   facing: "E",
-                  overlayUnlocked:
-                    Boolean(garageVehicle?.overlayUnlocked) ||
-                    (garageVehicle?.unlockedPaintSlots ?? 0) > 0,
-                  unlockedPaintSlots: garageVehicle?.unlockedPaintSlots ?? 0,
-                  roofColors: garageVehicle?.roofColors ?? DEFAULT_BLUE_TRIPLE,
-                  hoodColors: garageVehicle?.hoodColors ?? DEFAULT_BLUE_TRIPLE,
+                  overlayUnlocked: true,
+                  unlockedPaintSlots: 6,
+                  roofColors: previewPalette,
+                  hoodColors: previewPalette,
                   weaponCode: garageVehicle?.weaponCode || "mg",
                   weaponSlot2: garageVehicle?.weaponSlot2 || "",
                   bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
