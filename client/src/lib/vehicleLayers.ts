@@ -211,6 +211,7 @@ export function parseHexColor(hex: string | undefined, fallback: number): number
 export function resolveVehicleColorZones(
   spec: VehicleVisualSpec
 ): ResolvedVehicleColors {
+  const chassis = normalizeChassisCode(spec.chassisCode);
   const rawSlots =
     typeof spec.unlockedPaintSlots === "number"
       ? Math.max(0, Math.min(6, Math.floor(spec.unlockedPaintSlots)))
@@ -232,6 +233,8 @@ export function resolveVehicleColorZones(
     rawSlots >= 5 ? roofSource[1] : DEFAULT_FREE_BLUE_COLORS[1],
     rawSlots >= 6 ? roofSource[2] : DEFAULT_FREE_BLUE_COLORS[2],
   ];
+
+  void chassis;
 
   return {
     customUnlocked,

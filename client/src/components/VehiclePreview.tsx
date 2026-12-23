@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import {
   CHASSIS_ASSET_MANIFEST,
   CHASSIS_OVERLAY_CALIBRATION,
@@ -83,7 +83,7 @@ export function VehiclePreview({
   const chassis = normalizeChassisCode(spec.chassisCode);
   const cal = CHASSIS_OVERLAY_CALIBRATION[chassis];
   const pCal = cal.preview;
-  const colors = resolveVehicleColorZones(spec);
+  const colors = resolveVehicleColorZones({ ...spec, chassisCode: chassis });
 
   const w1 = normalizeWeaponCode(spec.weaponCode);
   const w2 = spec.weaponSlot2 ? normalizeWeaponCode(spec.weaponSlot2) : null;
@@ -101,6 +101,20 @@ export function VehiclePreview({
 
   const hoodBandH = pCal.hood.height / 3;
   const roofBandH = pCal.roof.height / 3;
+
+  const maskStyle: CSSProperties | undefined = cal.maskAsset
+    ? {
+        WebkitMaskImage: `url("${cal.maskAsset}")`,
+        maskImage: `url("${cal.maskAsset}")`,
+        WebkitMaskSize: "contain",
+        maskSize: "contain",
+        WebkitMaskRepeat: "no-repeat",
+        maskRepeat: "no-repeat",
+        WebkitMaskPosition: "center",
+        maskPosition: "center",
+        maskMode: "luminance",
+      }
+    : undefined;
 
   return (
     <div
@@ -142,77 +156,85 @@ export function VehiclePreview({
           }}
         />
 
-        <svg
-          viewBox="0 0 128 128"
+        <div
           style={{
             position: "absolute",
             inset: 0,
-            width: "100%",
-            height: "100%",
             pointerEvents: "none",
+            ...(maskStyle ?? {}),
           }}
-          aria-hidden="true"
         >
-          <defs>
-            <clipPath id={`${clipId}-hood`}>
-              <rect
-                x={pCal.hood.x}
-                y={pCal.hood.y}
-                width={pCal.hood.width}
-                height={pCal.hood.height}
-                rx={pCal.hood.rx}
-              />
-            </clipPath>
-            <clipPath id={`${clipId}-roof`}>
-              <rect
-                x={pCal.roof.x}
-                y={pCal.roof.y}
-                width={pCal.roof.width}
-                height={pCal.roof.height}
-                rx={pCal.roof.rx}
-              />
-            </clipPath>
-          </defs>
-
-          {frontPad > 0 && (
-            <rect x={22 - frontPad} y={34} width={frontPad} height={60} rx={2} fill="#d29922" opacity={0.48} />
-          )}
-          {backPad > 0 && (
-            <rect x={106} y={34} width={backPad} height={60} rx={2} fill="#d29922" opacity={0.42} />
-          )}
-          {leftPad > 0 && (
-            <rect x={34} y={22 - leftPad} width={60} height={leftPad} rx={2} fill="#d29922" opacity={0.42} />
-          )}
-          {rightPad > 0 && (
-            <rect x={34} y={106} width={60} height={rightPad} rx={2} fill="#d29922" opacity={0.42} />
-          )}
-
-          {/* Unified 6-zone overlay using shared previewAlpha from vehicleLayers.ts */}
-          <g
-            opacity={colors.previewAlpha}
-            style={{ mixBlendMode: "screen" }}
+          <svg
+            viewBox="0 0 128 128"
+            style={{
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+              display: "block",
+            }}
+            aria-hidden="true"
           >
-            <g clipPath={`url(#${clipId}-hood)`}>
-              <rect x={pCal.hood.x} y={pCal.hood.y} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[0]} />
-              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[1]} />
-              <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH * 2} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[2]} />
-            </g>
-            <g clipPath={`url(#${clipId}-roof)`}>
-              <rect x={pCal.roof.x} y={pCal.roof.y} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[0]} />
-              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[1]} />
-              <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH * 2} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[2]} />
-            </g>
-          </g>
+            <defs>
+              <clipPath id={`${clipId}-hood`}>
+                <rect
+                  x={pCal.hood.x}
+                  y={pCal.hood.y}
+                  width={pCal.hood.width}
+                  height={pCal.hood.height}
+                  rx={pCal.hood.rx}
+                />
+              </clipPath>
+              <clipPath id={`${clipId}-roof`}>
+                <rect
+                  x={pCal.roof.x}
+                  y={pCal.roof.y}
+                  width={pCal.roof.width}
+                  height={pCal.roof.height}
+                  rx={pCal.roof.rx}
+                />
+              </clipPath>
+            </defs>
 
-          {w2 ? (
-            <>
-              <WeaponSvg weapon={w1} x={pCal.weaponDual.top.x} y={pCal.weaponDual.top.y} scale={pCal.weaponDual.top.scale} />
-              <WeaponSvg weapon={w2} x={pCal.weaponDual.bottom.x} y={pCal.weaponDual.bottom.y} scale={pCal.weaponDual.bottom.scale} />
-            </>
-          ) : (
-            <WeaponSvg weapon={w1} x={pCal.weaponSingle.x} y={pCal.weaponSingle.y} scale={pCal.weaponSingle.scale} />
-          )}
-        </svg>
+            {frontPad > 0 && (
+              <rect x={22 - frontPad} y={34} width={frontPad} height={60} rx={2} fill="#d29922" opacity={0.48} />
+            )}
+            {backPad > 0 && (
+              <rect x={106} y={34} width={backPad} height={60} rx={2} fill="#d29922" opacity={0.42} />
+            )}
+            {leftPad > 0 && (
+              <rect x={34} y={22 - leftPad} width={60} height={leftPad} rx={2} fill="#d29922" opacity={0.42} />
+            )}
+            {rightPad > 0 && (
+              <rect x={34} y={106} width={60} height={rightPad} rx={2} fill="#d29922" opacity={0.42} />
+            )}
+
+            {/* Unified 6-zone overlay masked to PNG contour when maskAsset is present */}
+            <g
+              opacity={colors.previewAlpha}
+              style={{ mixBlendMode: cal.maskAsset ? "normal" : "screen" }}
+            >
+              <g clipPath={`url(#${clipId}-hood)`}>
+                <rect x={pCal.hood.x} y={pCal.hood.y} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[0]} />
+                <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[1]} />
+                <rect x={pCal.hood.x} y={pCal.hood.y + hoodBandH * 2} width={pCal.hood.width} height={hoodBandH} fill={colors.hoodHex[2]} />
+              </g>
+              <g clipPath={`url(#${clipId}-roof)`}>
+                <rect x={pCal.roof.x} y={pCal.roof.y} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[0]} />
+                <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[1]} />
+                <rect x={pCal.roof.x} y={pCal.roof.y + roofBandH * 2} width={pCal.roof.width} height={roofBandH} fill={colors.roofHex[2]} />
+              </g>
+            </g>
+
+            {w2 ? (
+              <>
+                <WeaponSvg weapon={w1} x={pCal.weaponDual.top.x} y={pCal.weaponDual.top.y} scale={pCal.weaponDual.top.scale} />
+                <WeaponSvg weapon={w2} x={pCal.weaponDual.bottom.x} y={pCal.weaponDual.bottom.y} scale={pCal.weaponDual.bottom.scale} />
+              </>
+            ) : (
+              <WeaponSvg weapon={w1} x={pCal.weaponSingle.x} y={pCal.weaponSingle.y} scale={pCal.weaponSingle.scale} />
+            )}
+          </svg>
+        </div>
       </div>
     </div>
   );

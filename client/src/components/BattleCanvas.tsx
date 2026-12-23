@@ -378,6 +378,7 @@ export function BattleCanvas({
       const cal = CHASSIS_OVERLAY_CALIBRATION[chassis];
       const bCal = cal.board;
       const colors = resolveVehicleColorZones({
+        chassisCode: chassis,
         overlayUnlocked: p.overlayUnlocked,
         unlockedPaintSlots: p.unlockedPaintSlots,
         roofColors: p.roofColors,
