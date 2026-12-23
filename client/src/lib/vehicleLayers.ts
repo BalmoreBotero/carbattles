@@ -54,6 +54,7 @@ export interface ChassisOverlayCalibration {
   };
   board: {
     spriteScale: number;
+    zoneSpanRatio: number;
     hoodStartRatio: number;
     hoodWidthRatio: number;
     hoodHeightRatio: number;
@@ -115,12 +116,13 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     },
     board: {
       spriteScale: 1.0,
-      hoodStartRatio: -0.92,
-      hoodWidthRatio: 0.82,
-      hoodHeightRatio: 1.16,
-      roofStartRatio: 0.06,
-      roofWidthRatio: 0.82,
-      roofHeightRatio: 1.0,
+      zoneSpanRatio: 0.56,
+      hoodStartRatio: -0.96,
+      hoodWidthRatio: 0.88,
+      hoodHeightRatio: 1.2,
+      roofStartRatio: 0.04,
+      roofWidthRatio: 0.9,
+      roofHeightRatio: 1.04,
       weaponXRatio: -0.02,
       weaponDualYRatio: 0.44,
     },
@@ -139,6 +141,7 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     },
     board: {
       spriteScale: 0.94,
+      zoneSpanRatio: 0.46,
       hoodStartRatio: -0.88,
       hoodWidthRatio: 0.72,
       hoodHeightRatio: 0.86,
@@ -163,6 +166,7 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     },
     board: {
       spriteScale: 0.94,
+      zoneSpanRatio: 0.46,
       hoodStartRatio: -0.82,
       hoodWidthRatio: 0.62,
       hoodHeightRatio: 0.74,
@@ -220,7 +224,7 @@ export function parseHexColor(hex: string | undefined, fallback: number): number
  * - Always resolves 3 hood + 3 roof colors (defaulting to stock blue).
  * - Unlocked slots render purchased colors; locked or empty/null slots fall
  *   back to DEFAULT_FREE_BLUE_COLORS so the free blue pack is never lost.
- * - Keeps previewAlpha and boardAlpha closely matched so tint depth aligns.
+ * - Matches boardAlpha (0.72 unlocked) closely to previewAlpha (0.62 unlocked).
  */
 export function resolveVehicleColorZones(
   spec: VehicleVisualSpec
@@ -251,7 +255,7 @@ export function resolveVehicleColorZones(
   void chassis;
 
   const previewAlpha = customUnlocked ? 0.62 : 0.44;
-  const boardAlpha = customUnlocked ? 0.6 : 0.44;
+  const boardAlpha = customUnlocked ? 0.72 : 0.48;
 
   return {
     customUnlocked,

@@ -38,6 +38,43 @@ const WEAPON_SHORT_NAMES: Record<string, string> = {
   rocket: "Rocket",
 };
 
+const PREVIEW_CHASSIS_SPECS: Record<
+  ChassisCode,
+  {
+    name: string;
+    maxHp: number;
+    moveRange: number;
+    weaponCode: "mg" | "autocannon" | "rocket";
+    weaponLabel: string;
+    armor: [number, number, number, number, number, number]; // F, B, R, L, T, U
+  }
+> = {
+  interceptor: {
+    name: "Rust Interceptor",
+    maxHp: 100,
+    moveRange: 3,
+    weaponCode: "mg",
+    weaponLabel: "Machine Gun (7+ on 2d, 1d)",
+    armor: [15, 5, 10, 10, 5, 5],
+  },
+  bruiser: {
+    name: "Scrap Bruiser",
+    maxHp: 130,
+    moveRange: 2,
+    weaponCode: "autocannon",
+    weaponLabel: "Autocannon (6+ on 2d, 3d+2)",
+    armor: [25, 10, 15, 15, 8, 8],
+  },
+  scout: {
+    name: "Dust Runner",
+    maxHp: 85,
+    moveRange: 4,
+    weaponCode: "rocket",
+    weaponLabel: "Rocket Launcher (8+ on 2d, 2d+4)",
+    armor: [10, 5, 10, 10, 4, 4],
+  },
+};
+
 interface GarageProfileView {
   id: string;
   driverName: string;
@@ -1289,9 +1326,23 @@ export function App() {
   const dropAmmo = selfPlayer?.dropAmmo ?? 0;
   const showPostGameButtons = phase === "finished" || disconnected;
 
+  const savedChassis = (garageVehicle?.chassisCode || "interceptor") as ChassisCode;
+  const isPreviewingDifferentChassis = previewChassis !== savedChassis;
+  const activePreviewSpec = PREVIEW_CHASSIS_SPECS[previewChassis];
   const previewPalette = PREVIEW_CHASSIS_OVERLAY_COLORS[previewChassis];
+  const displayArmor: [number, number, number, number, number, number] =
+    isPreviewingDifferentChassis
+      ? activePreviewSpec.armor
+      : [
+          garageVehicle?.frontArmor ?? 15,
+          garageVehicle?.backArmor ?? 5,
+          garageVehicle?.rightArmor ?? 10,
+          garageVehicle?.leftArmor ?? 10,
+          garageVehicle?.topArmor ?? 5,
+          garageVehicle?.underArmor ?? 5,
+        ];
 
-  // Optional local-only arena preview (never mutates persisted server/DB state)
+  // Optional local-only arena preview (never mutates persisted server/DB state or player tile ring color)
   const boardPlayers: ArenaPlayerView[] =
     arenaPreviewEnabled && selfPlayer
       ? players.map((p) =>
@@ -1299,7 +1350,6 @@ export function App() {
             ? {
                 ...p,
                 loadoutCode: previewChassis,
-                color: previewPalette[0],
                 overlayUnlocked: true,
                 unlockedPaintSlots: 6,
                 roofColors: previewPalette,
@@ -1715,37 +1765,49 @@ export function App() {
                   unlockedPaintSlots: 6,
                   roofColors: previewPalette,
                   hoodColors: previewPalette,
-                  weaponCode: garageVehicle?.weaponCode || "mg",
-                  weaponSlot2: garageVehicle?.weaponSlot2 || "",
-                  bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
-                  bonusBackArmor: garageVehicle?.bonusBackArmor ?? 0,
-                  bonusLeftArmor: garageVehicle?.bonusLeftArmor ?? 0,
-                  bonusRightArmor: garageVehicle?.bonusRightArmor ?? 0,
+                  weaponCode: isPreviewingDifferentChassis
+                    ? activePreviewSpec.weaponCode
+                    : garageVehicle?.weaponCode || "mg",
+                  weaponSlot2: isPreviewingDifferentChassis ? "" : garageVehicle?.weaponSlot2 || "",
+                  bonusFrontArmor: isPreviewingDifferentChassis ? 0 : garageVehicle?.bonusFrontArmor ?? 0,
+                  bonusBackArmor: isPreviewingDifferentChassis ? 0 : garageVehicle?.bonusBackArmor ?? 0,
+                  bonusLeftArmor: isPreviewingDifferentChassis ? 0 : garageVehicle?.bonusLeftArmor ?? 0,
+                  bonusRightArmor: isPreviewingDifferentChassis ? 0 : garageVehicle?.bonusRightArmor ?? 0,
                 }}
               />
               <div style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <strong style={{ fontSize: 13 }}>
-                    {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
+                    {isPreviewingDifferentChassis
+                      ? activePreviewSpec.name
+                      : garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
                   </strong>
                   <span style={{ fontSize: 10, color: "#8b949e" }}>
-                    Saved: {garageVehicle?.chassisCode || "interceptor"}
+                    Saved: {savedChassis}
                   </span>
                 </div>
                 <div style={{ fontSize: 12, color: "#c9d1d9" }}>
-                  <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
+                  <span style={{ color: "#7ee787", fontWeight: 700 }}>
+                    {isPreviewingDifferentChassis ? activePreviewSpec.maxHp : garageVehicle?.maxHp ?? 100} HP
+                  </span>
                   <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-                  <span>Move {garageVehicle?.moveRange ?? 3}</span>
+                  <span>
+                    Move {isPreviewingDifferentChassis ? activePreviewSpec.moveRange : garageVehicle?.moveRange ?? 3}
+                  </span>
                   <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-                  <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
+                  <span>
+                    {isPreviewingDifferentChassis
+                      ? activePreviewSpec.weaponLabel
+                      : garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}
+                  </span>
                 </div>
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                  <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
-                  <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
-                  <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
-                  <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
-                  <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
-                  <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
+                  <ArmorPill label="F" value={displayArmor[0]} maxValue={displayArmor[0]} />
+                  <ArmorPill label="B" value={displayArmor[1]} maxValue={displayArmor[1]} />
+                  <ArmorPill label="R" value={displayArmor[2]} maxValue={displayArmor[2]} />
+                  <ArmorPill label="L" value={displayArmor[3]} maxValue={displayArmor[3]} />
+                  <ArmorPill label="T" value={displayArmor[4]} maxValue={displayArmor[4]} />
+                  <ArmorPill label="U" value={displayArmor[5]} maxValue={displayArmor[5]} />
                 </div>
               </div>
             </div>

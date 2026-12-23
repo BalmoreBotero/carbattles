@@ -410,9 +410,9 @@ export function BattleCanvas({
 
       const armorG = new Graphics();
       armorG.ellipse(0, 0, halfLen * 1.05, halfWid * 1.15);
-      armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.22 : 0.14 });
+      armorG.fill({ color: fallbackColor, alpha: p.isActive ? 0.2 : 0.12 });
 
-      const skirtColor = p.isSelf ? 0x6ea886 : p.isActive ? 0xd29922 : 0x768390;
+      const skirtColor = p.isSelf ? 0x2ea043 : p.isActive ? 0xd29922 : 0x768390;
       if (armorFrontPad > 0) {
         armorG.roundRect(-halfLen - armorFrontPad, -halfWid * 0.72, armorFrontPad, halfWid * 1.44, 1.5 * s);
         armorG.fill({ color: skirtColor, alpha: 0.52 });
@@ -442,12 +442,12 @@ export function BattleCanvas({
       });
 
       const overlayGroup = new Container();
-      const maxZoneSpan = spriteSize * 0.44;
+      const maxZoneSpan = spriteSize * bCal.zoneSpanRatio;
       const hoodStartX = Math.max(-maxZoneSpan, halfLen * bCal.hoodStartRatio);
-      const hoodW = Math.min(maxZoneSpan * 0.92, halfLen * bCal.hoodWidthRatio);
+      const hoodW = Math.min(maxZoneSpan * 0.96, halfLen * bCal.hoodWidthRatio);
       const hoodH = halfWid * bCal.hoodHeightRatio;
-      const roofX = Math.max(-maxZoneSpan * 0.2, halfLen * bCal.roofStartRatio);
-      const roofW = Math.min(maxZoneSpan * 0.92, halfLen * bCal.roofWidthRatio);
+      const roofX = Math.max(-maxZoneSpan * 0.15, halfLen * bCal.roofStartRatio);
+      const roofW = Math.min(maxZoneSpan * 0.98, halfLen * bCal.roofWidthRatio);
       const roofH = halfWid * bCal.roofHeightRatio;
 
       const zonesG = new Graphics();
