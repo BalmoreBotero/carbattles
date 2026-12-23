@@ -16,6 +16,7 @@ import {
   type PendingMatchItem,
 } from "./components/PendingMatchesBrowser";
 import { getWinBadge } from "./lib/winBadge";
+import type { ChassisCode } from "./lib/vehicleLayers";
 
 const SERVER_URL =
   (import.meta.env.VITE_GAME_SERVER_URL as string) || "http://localhost:2567";
@@ -292,6 +293,10 @@ export function App() {
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string>("");
 
+  // UI-only preview switcher state (never sent to server or persisted to preferred_vehicle_id)
+  const [previewChassis, setPreviewChassis] = useState<ChassisCode>("interceptor");
+  const [arenaPreviewEnabled, setArenaPreviewEnabled] = useState<boolean>(false);
+
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -453,7 +458,16 @@ export function App() {
       const prof: GarageProfileView | null = body?.profile || null;
       const veh: GarageVehicleView | null = body?.vehicle || null;
       if (prof) setGarageProfile(prof);
-      if (veh) setGarageVehicle(veh);
+      if (veh) {
+        setGarageVehicle(veh);
+        if (
+          veh.chassisCode === "interceptor" ||
+          veh.chassisCode === "bruiser" ||
+          veh.chassisCode === "scout"
+        ) {
+          setPreviewChassis(veh.chassisCode);
+        }
+      }
       const unlockMs = parseIsoMs(prof?.nextDriverNameChangeAt);
       setNextNameChangeMs(unlockMs);
       setNowMs(Date.now());
@@ -1272,6 +1286,23 @@ export function App() {
   const dropAmmo = selfPlayer?.dropAmmo ?? 0;
   const showPostGameButtons = phase === "finished" || disconnected;
 
+  // Optional local-only arena preview (never mutates persisted server/DB state)
+  const boardPlayers: ArenaPlayerView[] =
+    arenaPreviewEnabled && selfPlayer
+      ? players.map((p) =>
+          p.isSelf
+            ? {
+                ...p,
+                loadoutCode: previewChassis,
+                overlayUnlocked: false,
+                unlockedPaintSlots: 0,
+                roofColors: DEFAULT_BLUE_TRIPLE,
+                hoodColors: DEFAULT_BLUE_TRIPLE,
+              }
+            : p
+        )
+      : players;
+
   const previewMods: Array<{ label: string; value: number }> = [];
   if (selfPlayer && primaryEnemy) {
     const dist = Math.abs(primaryEnemy.x - selfPlayer.x) + Math.abs(primaryEnemy.y - selfPlayer.y);
@@ -1441,7 +1472,7 @@ export function App() {
             <div>
               <h2 style={{ margin: 0, fontSize: 17 }}>Garage</h2>
               <p style={{ margin: "3px 0 0", fontSize: 12, color: "#8b949e" }}>
-                Save your unique Driver Name, browse open lobbies, or host a match.
+                Save your unique Driver Name, inspect all 3 hulls, or host a match.
               </p>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1619,6 +1650,7 @@ export function App() {
             )}
           </div>
 
+          {/* UI-only 3-hull preview switcher (isolated from garageVehicle / preferred_vehicle_id) */}
           <div
             style={{
               backgroundColor: "#0d1117",
@@ -1626,50 +1658,87 @@ export function App() {
               borderRadius: 8,
               padding: "10px 12px",
               display: "flex",
-              alignItems: "center",
-              gap: 12,
+              flexDirection: "column",
+              gap: 8,
             }}
           >
-            <VehiclePreview
-              size={76}
-              spec={{
-                chassisCode: garageVehicle?.chassisCode || "interceptor",
-                facing: "E",
-                overlayUnlocked:
-                  Boolean(garageVehicle?.overlayUnlocked) ||
-                  (garageVehicle?.unlockedPaintSlots ?? 0) > 0,
-                unlockedPaintSlots: garageVehicle?.unlockedPaintSlots ?? 0,
-                roofColors: garageVehicle?.roofColors ?? DEFAULT_BLUE_TRIPLE,
-                hoodColors: garageVehicle?.hoodColors ?? DEFAULT_BLUE_TRIPLE,
-                weaponCode: garageVehicle?.weaponCode || "mg",
-                weaponSlot2: garageVehicle?.weaponSlot2 || "",
-                bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
-                bonusBackArmor: garageVehicle?.bonusBackArmor ?? 0,
-                bonusLeftArmor: garageVehicle?.bonusLeftArmor ?? 0,
-                bonusRightArmor: garageVehicle?.bonusRightArmor ?? 0,
-              }}
-            />
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong style={{ fontSize: 13 }}>
-                  {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
-                </strong>
-                <span style={{ fontSize: 10, color: "#8b949e" }}>Active Vehicle</span>
-              </div>
-              <div style={{ fontSize: 12, color: "#c9d1d9" }}>
-                <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
-                <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-                <span>Move {garageVehicle?.moveRange ?? 3}</span>
-                <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
-                <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
-              </div>
-              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
-                <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
-                <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
-                <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
-                <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
-                <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <strong style={{ fontSize: 12 }}>Hull Preview Switcher (UI Only)</strong>
+              <label style={{ fontSize: 11, color: "#8b949e", display: "flex", alignItems: "center", gap: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={arenaPreviewEnabled}
+                  onChange={(e) => setArenaPreviewEnabled(e.target.checked)}
+                />
+                Board preview
+              </label>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+              {(["interceptor", "bruiser", "scout"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setPreviewChassis(code)}
+                  style={{
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    border: previewChassis === code ? "1px solid #58a6ff" : "1px solid #30363d",
+                    backgroundColor: previewChassis === code ? "#132c4e" : "#21262d",
+                    color: previewChassis === code ? "#79c0ff" : "#e6edf3",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    textTransform: "capitalize",
+                  }}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <VehiclePreview
+                size={84}
+                spec={{
+                  chassisCode: previewChassis,
+                  facing: "E",
+                  overlayUnlocked:
+                    Boolean(garageVehicle?.overlayUnlocked) ||
+                    (garageVehicle?.unlockedPaintSlots ?? 0) > 0,
+                  unlockedPaintSlots: garageVehicle?.unlockedPaintSlots ?? 0,
+                  roofColors: garageVehicle?.roofColors ?? DEFAULT_BLUE_TRIPLE,
+                  hoodColors: garageVehicle?.hoodColors ?? DEFAULT_BLUE_TRIPLE,
+                  weaponCode: garageVehicle?.weaponCode || "mg",
+                  weaponSlot2: garageVehicle?.weaponSlot2 || "",
+                  bonusFrontArmor: garageVehicle?.bonusFrontArmor ?? 0,
+                  bonusBackArmor: garageVehicle?.bonusBackArmor ?? 0,
+                  bonusLeftArmor: garageVehicle?.bonusLeftArmor ?? 0,
+                  bonusRightArmor: garageVehicle?.bonusRightArmor ?? 0,
+                }}
+              />
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1, minWidth: 0 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {garageVehicle?.name || (garageLoading ? "Loading vehicle..." : "Rust Interceptor")}
+                  </strong>
+                  <span style={{ fontSize: 10, color: "#8b949e" }}>
+                    Saved: {garageVehicle?.chassisCode || "interceptor"}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: "#c9d1d9" }}>
+                  <span style={{ color: "#7ee787", fontWeight: 700 }}>{garageVehicle?.maxHp ?? 100} HP</span>
+                  <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+                  <span>Move {garageVehicle?.moveRange ?? 3}</span>
+                  <span style={{ color: "#30363d", margin: "0 6px" }}>|</span>
+                  <span>{garageVehicle?.weaponLabel || "Machine Gun (7+ on 2d, 1d)"}</span>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  <ArmorPill label="F" value={garageVehicle?.frontArmor ?? 15} maxValue={garageVehicle?.frontArmor ?? 15} />
+                  <ArmorPill label="B" value={garageVehicle?.backArmor ?? 5} maxValue={garageVehicle?.backArmor ?? 5} />
+                  <ArmorPill label="R" value={garageVehicle?.rightArmor ?? 10} maxValue={garageVehicle?.rightArmor ?? 10} />
+                  <ArmorPill label="L" value={garageVehicle?.leftArmor ?? 10} maxValue={garageVehicle?.leftArmor ?? 10} />
+                  <ArmorPill label="T" value={garageVehicle?.topArmor ?? 5} maxValue={garageVehicle?.topArmor ?? 5} />
+                  <ArmorPill label="U" value={garageVehicle?.underArmor ?? 5} maxValue={garageVehicle?.underArmor ?? 5} />
+                </div>
               </div>
             </div>
           </div>
@@ -1847,7 +1916,7 @@ export function App() {
                 gridHeight={10}
                 obstacles={obstacles}
                 hazards={hazards}
-                players={players}
+                players={boardPlayers}
                 canMove={moveAvailable}
                 onTileClick={(x, y) => {
                   if (!disconnected) room.send("move", { x, y });

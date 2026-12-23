@@ -212,7 +212,6 @@ export function BattleCanvas({
       occupantColorByTile.set(`${p.x},${p.y}`, parseHexColor(hex, 0x3fb950));
     });
 
-    // 1. Alternating shaded grid tiles, player-colored tile tints, reachability, and beveled blocks
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const isBlocked = obsList.some((o) => o.x === x && o.y === y);
@@ -276,7 +275,6 @@ export function BattleCanvas({
       }
     }
 
-    // 2. Compass labels (N, E, S, W)
     const compassStyle = new TextStyle({
       fontSize: Math.max(10, Math.floor(tileSize * 0.25)),
       fill: 0x9ba3b0,
@@ -292,7 +290,6 @@ export function BattleCanvas({
     east.position.set(boardWidth - east.width - 4, boardHeight / 2 - east.height / 2);
     app.stage.addChild(north, south, west, east);
 
-    // 3. Detailed hazard cards (OIL, SPIKES, BOOST)
     for (const h of hazList) {
       const tx = h.x * tileSize;
       const ty = h.y * tileSize;
@@ -372,7 +369,6 @@ export function BattleCanvas({
       app.stage.addChild(hLabel);
     }
 
-    // 4. Vehicles: player aura + cached PNG hull + unified 6-zone overlays + weapons
     pList.forEach((p, idx) => {
       if (p.eliminated) return;
 
@@ -505,7 +501,6 @@ export function BattleCanvas({
 
       app.stage.addChild(carContainer);
 
-      // 5. Floating driver label pill (YOU [E] 100 / name)
       const shortName = p.isSelf ? "YOU" : p.username.split("@")[0].slice(0, 9);
       const pillLabel = `${shortName} [${p.facing || "E"}] ${p.hp}`;
       const labelText = new Text({
