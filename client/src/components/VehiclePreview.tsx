@@ -106,8 +106,8 @@ export function VehiclePreview({
     ? {
         WebkitMaskImage: `url("${cal.maskAsset}")`,
         maskImage: `url("${cal.maskAsset}")`,
-        WebkitMaskSize: "contain",
-        maskSize: "contain",
+        WebkitMaskSize: `${pCal.maskWidthPct}% 100%`,
+        maskSize: `${pCal.maskWidthPct}% 100%`,
         WebkitMaskRepeat: "no-repeat",
         maskRepeat: "no-repeat",
         WebkitMaskPosition: "center",
@@ -160,6 +160,7 @@ export function VehiclePreview({
           style={{
             position: "absolute",
             inset: 0,
+            overflow: "hidden",
             pointerEvents: "none",
             ...(maskStyle ?? {}),
           }}
@@ -208,7 +209,7 @@ export function VehiclePreview({
               <rect x={34} y={106} width={60} height={rightPad} rx={2} fill="#d29922" opacity={0.42} />
             )}
 
-            {/* Unified 6-zone overlay masked to PNG contour when maskAsset is present */}
+            {/* Unified 6-zone overlay masked to trimmed PNG contour */}
             <g
               opacity={colors.previewAlpha}
               style={{ mixBlendMode: cal.maskAsset ? "normal" : "screen" }}

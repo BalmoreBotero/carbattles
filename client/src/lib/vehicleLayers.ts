@@ -43,6 +43,7 @@ export interface ChassisOverlayCalibration {
   maskAsset?: string;
   preview: {
     hullScalePct: number;
+    maskWidthPct: number;
     hood: { x: number; y: number; width: number; height: number; rx: number };
     roof: { x: number; y: number; width: number; height: number; rx: number };
     weaponSingle: { x: number; y: number; scale: number };
@@ -93,8 +94,9 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     maskAsset: interceptorMaskUrl,
     preview: {
       hullScalePct: 92,
-      hood: { x: 15, y: 33, width: 39, height: 62, rx: 4 },
-      roof: { x: 62, y: 39, width: 49, height: 49, rx: 4 },
+      maskWidthPct: 72,
+      hood: { x: 18, y: 37, width: 34, height: 54, rx: 4 },
+      roof: { x: 63, y: 41, width: 43, height: 46, rx: 4 },
       weaponSingle: { x: 58, y: 64, scale: 0.62 },
       weaponDual: {
         top: { x: 58, y: 45, scale: 0.56 },
@@ -103,12 +105,12 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
     },
     board: {
       spriteScale: 1.0,
-      hoodStartRatio: -0.98,
-      hoodWidthRatio: 0.86,
-      hoodHeightRatio: 1.24,
+      hoodStartRatio: -0.92,
+      hoodWidthRatio: 0.78,
+      hoodHeightRatio: 1.12,
       roofStartRatio: 0.08,
-      roofWidthRatio: 0.86,
-      roofHeightRatio: 1.04,
+      roofWidthRatio: 0.8,
+      roofHeightRatio: 0.98,
       weaponXRatio: -0.02,
       weaponDualYRatio: 0.44,
     },
@@ -116,6 +118,7 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
   bruiser: {
     preview: {
       hullScalePct: 88,
+      maskWidthPct: 82,
       hood: { x: 20, y: 43, width: 36, height: 42, rx: 2 },
       roof: { x: 68, y: 44, width: 34, height: 40, rx: 2 },
       weaponSingle: { x: 64, y: 64, scale: 0.74 },
@@ -139,6 +142,7 @@ export const CHASSIS_OVERLAY_CALIBRATION: Record<ChassisCode, ChassisOverlayCali
   scout: {
     preview: {
       hullScalePct: 88,
+      maskWidthPct: 82,
       hood: { x: 22, y: 47, width: 32, height: 34, rx: 3 },
       roof: { x: 68, y: 48, width: 30, height: 32, rx: 4 },
       weaponSingle: { x: 64, y: 64, scale: 0.7 },
