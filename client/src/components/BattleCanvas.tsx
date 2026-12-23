@@ -471,8 +471,8 @@ export function BattleCanvas({
           if (!appRef.current || !readyRef.current || carContainer.destroyed || !maskTex) return;
           const maskSprite = new Sprite(maskTex);
           maskSprite.anchor.set(0.5);
-          maskSprite.width = spriteSize * (chassis === "interceptor" ? 1.06 : 1.0);
-          maskSprite.height = spriteSize * (chassis === "interceptor" ? 1.12 : 1.0);
+          maskSprite.width = spriteSize * (chassis === "interceptor" ? 1.17 : 1.0);
+          maskSprite.height = spriteSize * (chassis === "interceptor" ? 1.34 : 1.0);
           overlayGroup.addChild(maskSprite);
           overlayGroup.mask = maskSprite;
         });
